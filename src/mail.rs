@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Debug;
 use std::fmt::Display;
 use std::net::TcpStream;
 use std::time::Instant;
@@ -125,6 +126,12 @@ pub(crate) struct Envelope {
     pub(crate) thread_root: Option<Box<str>>,
 }
 
+impl Debug for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}/{}", self.id, self.timestamp)
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Mailbox {
     pub(crate) account: Box<str>,
@@ -146,7 +153,7 @@ pub(crate) struct MailboxWithMetadata {
 
 impl Display for MailboxWithMetadata {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.inner.fmt(f)
+        Display::fmt(&self.inner, f)
     }
 }
 

@@ -119,7 +119,7 @@ impl EmailsList {
             .as_mut()
             .map(|v| *v += added);
         self.selected_email += added;
-        for email in emails {
+        for email in emails.into_iter().rev() {
             self.emails.push_front(email);
             let _ = self.emails.pop_back(); // discard email from the tail
         }
