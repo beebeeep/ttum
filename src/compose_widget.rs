@@ -78,10 +78,7 @@ impl<'a> ComposeView<'a> {
 
     pub(crate) fn reply_to(email: Box<str>, msg: &mail::Email) -> Self {
         let mut s = Self::new_mail(email);
-        s.text_areas[FLD_SUBJECT].insert_str(format!(
-            "Re: {}",
-            msg.subject.as_ref().unwrap_or(&Box::from(""))
-        ));
+        s.text_areas[FLD_SUBJECT].insert_str(format!("Re: {}", msg.envelope.subject));
         s.on_focus_change();
         s
     }
@@ -159,7 +156,13 @@ impl Widget for &ComposeView<'_> {
     {
         let window_area = centered_rect(area, 70, 70, 20, 60);
         let block = Block::bordered()
-            .title("New email")
+            .title(" New email ")
+            .title_bottom(
+                Line::from(
+                    " Press Ctrl+S or Alt+Enter to send, double Esc to close without saving ",
+                )
+                .centered(),
+            )
             .border_type(BorderType::Double);
         block.inner(window_area);
         let layout = Layout::vertical(vec![

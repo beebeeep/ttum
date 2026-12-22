@@ -41,7 +41,7 @@ pub(crate) struct ReindexStatus {
 }
 
 pub(crate) struct Model<'a> {
-    pub(crate) error_message: Option<Box<str>>,
+    pub(crate) error_message: Option<String>,
     pub(crate) prev_running_state: Option<RunningState>,
     pub(crate) accounts: HashMap<Box<str>, Account>,
     pub(crate) running_state: RunningState,
@@ -63,7 +63,7 @@ pub(crate) enum ActivePane {
     Content,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum RunningState {
     #[default]
     MainView,

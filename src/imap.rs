@@ -1,5 +1,5 @@
 use crate::{
-    mail::{Account, Address, Email, Mailbox, MailboxWithMetadata},
+    mail::{Account, Address, Email, Envelope, Mailbox, MailboxWithMetadata},
     model::Message,
 };
 use anyhow::{Context, Result, anyhow};
@@ -256,22 +256,34 @@ fn fetch_emails(client: &mut ImapClientStd, uids: &[u32]) -> Result<Vec<Email>> 
             .iter()
             .any(|v| matches!(v, FlagFetch::Flag(io_imap::types::flag::Flag::Seen)));
         emails.push(Email {
-            uid: uid.into(),
-            message_id: msg.message_id().map(Box::from),
-            timestamp,
-            internal_timestamp,
-            from: msg.from().map(Address::multiple).unwrap_or_default(),
-            to: msg.to().map(Address::multiple).unwrap_or_default(),
-            sender: msg.sender().map(Address::multiple).unwrap_or_default(),
-            cc: msg.cc().map(Address::multiple).unwrap_or_default(),
-            bcc: msg.bcc().map(Address::multiple).unwrap_or_default(),
-            subject: msg.subject().map(Box::from),
-            in_reply_to: if let mail_parser::HeaderValue::Text(v) = msg.in_reply_to() {
-                Some(Box::from(v.as_ref()))
-            } else {
-                None
+            envelope: Envelope {
+                uid: uid.into(),
+                message_id: msg.message_id().map(Box::from),
+                timestamp,
+                internal_timestamp,
+                from: msg
+                    .from()
+                    .map(Address::multiple)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .next(),
+                to: msg.to().map(Address::multiple).unwrap_or_default(),
+                sender: msg
+                    .sender()
+                    .map(Address::multiple)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .next(),
+                cc: msg.cc().map(Address::multiple).unwrap_or_default(),
+                bcc: msg.bcc().map(Address::multiple).unwrap_or_default(),
+                subject: msg.subject().map(Box::from).unwrap_or(Box::from("")),
+                in_reply_to: if let mail_parser::HeaderValue::Text(v) = msg.in_reply_to() {
+                    Some(Box::from(v.as_ref()))
+                } else {
+                    None
+                },
+                seen,
             },
-            seen,
             body: msg.body_text(0).map(|v| Box::from(v.as_ref())),
             attachements: msg
                 .attachments()

@@ -9,6 +9,7 @@ use crate::model::EmailSelector;
 use crate::model::Message;
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
 use io_imap::client::ImapClient;
 use io_imap::client::ImapClientStd;
 use io_imap::client::ImapClientStdConnectOptions;
@@ -39,6 +40,19 @@ impl rusqlite::ToSql for AddrType {
             AddrType::Cc => ToSqlOutput::from(4),
             AddrType::Bcc => ToSqlOutput::from(5),
         })
+    }
+}
+
+impl rusqlite::types::FromSql for AddrType {
+    fn column_result(v: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match u32::column_result(v)? {
+            1 => Ok(AddrType::From),
+            2 => Ok(AddrType::To),
+            3 => Ok(AddrType::Sender),
+            4 => Ok(AddrType::Cc),
+            5 => Ok(AddrType::Bcc),
+            _ => Err(rusqlite::types::FromSqlError::InvalidType),
+        }
     }
 }
 
@@ -117,21 +131,178 @@ impl Address {
 
 pub(crate) struct Envelope {
     pub(crate) uid: u32,
+    pub(crate) message_id: Option<Box<str>>,
     pub(crate) subject: Box<str>,
-    pub(crate) timestamp: OffsetDateTime,
-    pub(crate) from: Address,
+    pub(crate) timestamp: Option<OffsetDateTime>,
+    pub(crate) internal_timestamp: OffsetDateTime,
+    pub(crate) sender: Option<Address>,
+    pub(crate) from: Option<Address>,
     pub(crate) to: Vec<Address>,
     pub(crate) cc: Vec<Address>,
     pub(crate) bcc: Vec<Address>,
     pub(crate) seen: bool,
-    pub(crate) id: Option<Box<str>>,
     pub(crate) in_reply_to: Option<Box<str>>,
-    pub(crate) thread_root: Option<Box<str>>,
+}
+
+impl Envelope {
+    const SQL_ROWS: &'static str =
+        "uid, message_id, timestamp, internal_timestamp, subject, in_reply_to, seen";
+
+    pub(crate) fn get_ts(&self) -> &OffsetDateTime {
+        if let Some(ts) = &self.timestamp {
+            ts
+        } else {
+            &self.internal_timestamp
+        }
+    }
+
+    pub(crate) fn load(mailbox: &Mailbox, uid: u32, db: &Connection) -> Result<Option<Self>> {
+        let mut result = match db.query_row(
+            &format!(
+                "SELECT {}
+            FROM emails
+            WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
+                Self::SQL_ROWS
+            ),
+            (&mailbox.account, &mailbox.mailbox, uid),
+            |r| Self::try_from(r),
+        ) {
+            Ok(r) => r,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(e) => return Err(anyhow!("querying database: {e:#}")),
+        };
+
+        let mut stmt = db.prepare(&format!(
+            "SELECT type, name, email FROM email_addresses WHERE uid = ?1 AND email IS NOT NULL"
+        ))?;
+        let mut rows = stmt.query((uid,))?;
+        while let Some(r) = rows.next()? {
+            let (addr_type, name, email): (AddrType, Option<Box<str>>, Box<str>) =
+                (r.get(0)?, r.get(1)?, r.get(2)?);
+            let addr = Address { email, name };
+            match addr_type {
+                AddrType::From => result.from = Some(addr),
+                AddrType::To => result.to.push(addr),
+                AddrType::Sender => result.sender = Some(addr),
+                AddrType::Cc => result.cc.push(addr),
+                AddrType::Bcc => result.bcc.push(addr),
+            };
+        }
+        Ok(Some(result))
+    }
+
+    pub(crate) fn load_many(
+        mailbox: &Mailbox,
+        selector: &EmailSelector,
+        amount: usize,
+        db: &Connection,
+    ) -> Result<Vec<Self>> {
+        let start = Instant::now();
+        let condition = match selector {
+            EmailSelector::Latest => "1",
+            EmailSelector::Before { ts, uid, inclusive } => &format!(
+                "COALESCE(timestamp, internal_timestamp) <= {} AND uid {} {}",
+                ts.unix_timestamp(),
+                if *inclusive { "<=" } else { "<" },
+                uid
+            ),
+            EmailSelector::After { ts, uid, inclusive } => &format!(
+                "COALESCE(timestamp, internal_timestamp) >= {} AND uid {} {}",
+                ts.unix_timestamp(),
+                if *inclusive { ">=" } else { ">" },
+                uid
+            ),
+        };
+        let mut stmt = db.prepare(&format!(
+            "SELECT {}
+            FROM emails
+            WHERE account = ?1 AND mailbox = ?2 AND ( {} )
+            ORDER BY COALESCE(timestamp, internal_timestamp) DESC, uid DESC
+            LIMIT ?3",
+            Self::SQL_ROWS,
+            condition
+        ))?;
+        let mut rows = stmt.query((&mailbox.account, &mailbox.mailbox, amount as u32))?;
+        let mut emails = HashMap::with_capacity(10);
+        while let Some(r) = rows.next()? {
+            let msg = Self::try_from(r)?;
+            emails.insert(msg.uid, msg);
+        }
+
+        // now load all addresses
+        let placeholders = std::iter::repeat_n("?", emails.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut stmt = db.prepare(&format!(
+            "SELECT uid, type, name, email FROM email_addresses WHERE uid IN ( {placeholders} ) AND email IS NOT NULL"
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(emails.keys()))?;
+        while let Some(r) = rows.next()? {
+            let (uid, addr_type, name, email): (u32, AddrType, Option<Box<str>>, Box<str>) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            let addr = Address { email, name };
+            match addr_type {
+                AddrType::From => emails.entry(uid).and_modify(|v| v.from = Some(addr)),
+                AddrType::To => emails.entry(uid).and_modify(|v| v.to.push(addr)),
+                AddrType::Sender => emails.entry(uid).and_modify(|v| v.sender = Some(addr)),
+                AddrType::Cc => emails.entry(uid).and_modify(|v| v.cc.push(addr)),
+                AddrType::Bcc => emails.entry(uid).and_modify(|v| v.bcc.push(addr)),
+            };
+        }
+
+        let mut result: Vec<Self> = emails.into_values().collect();
+        result.sort_unstable_by(|a, b| b.get_ts().cmp(a.get_ts()));
+        debug!(
+            "loaded {} emails from {mailbox} in {:#?}",
+            result.len(),
+            start.elapsed()
+        );
+        Ok(result)
+    }
+}
+
+impl TryFrom<&rusqlite::Row<'_>> for Envelope {
+    type Error = rusqlite::Error;
+
+    /// Warning: columns in row are fixed, see Envelope::SQL_ROWS
+    fn try_from(r: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
+        let subject: Option<Box<str>> = r.get(4)?;
+        Ok(Self {
+            uid: r.get(0)?,
+            message_id: r.get(1)?,
+            subject: subject.unwrap_or(Box::from("")),
+            timestamp: match r.get(2)? {
+                Some(v) => OffsetDateTime::from_unix_timestamp(v).ok(),
+                None => None,
+            },
+            internal_timestamp: OffsetDateTime::from_unix_timestamp(r.get(3)?).unwrap(),
+            sender: None,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            in_reply_to: r.get(5)?,
+            seen: r.get(6)?,
+        })
+    }
+}
+
+impl Display for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "<subject: '{:?}', uid {}, from {:?}, to {:?}>",
+            self.subject.as_ref(),
+            self.uid,
+            self.from,
+            self.to
+        )
+    }
 }
 
 impl Debug for Envelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}/{}", self.id, self.timestamp)
+        write!(f, "{:?}/{}", self.message_id, self.get_ts())
     }
 }
 
@@ -271,7 +442,7 @@ impl Account {
         ) = db.query_one(
             "SELECT
                     email, imap_host, imap_port, imap_login, imap_password, imap_starttls,
-                    smtp_host, smtp_port, smtp_login, smtp_password, smtp_starttls,
+                    smtp_host, smtp_port, smtp_login, smtp_password, smtp_starttls
                 FROM accounts WHERE name=?1",
             [name],
             |r| {
@@ -365,18 +536,7 @@ impl Account {
 
 #[derive(Debug)]
 pub(crate) struct Email {
-    pub(crate) uid: u32,
-    pub(crate) message_id: Option<Box<str>>,
-    pub(crate) timestamp: Option<OffsetDateTime>,
-    pub(crate) internal_timestamp: OffsetDateTime,
-    pub(crate) from: Vec<Address>,
-    pub(crate) to: Vec<Address>,
-    pub(crate) sender: Vec<Address>,
-    pub(crate) cc: Vec<Address>,
-    pub(crate) bcc: Vec<Address>,
-    pub(crate) subject: Option<Box<str>>,
-    pub(crate) in_reply_to: Option<Box<str>>,
-    pub(crate) seen: bool,
+    pub(crate) envelope: Envelope,
     pub(crate) body: Option<Box<str>>,
     pub(crate) attachements: Vec<(Box<str>, Vec<u8>)>,
 }
@@ -384,20 +544,22 @@ pub(crate) struct Email {
 impl Default for Email {
     fn default() -> Self {
         Self {
-            internal_timestamp: OffsetDateTime::now_utc(),
-            from: Default::default(),
-            to: Default::default(),
-            sender: Default::default(),
-            cc: Default::default(),
-            bcc: Default::default(),
-            subject: Default::default(),
-            in_reply_to: Default::default(),
-            seen: Default::default(),
+            envelope: Envelope {
+                internal_timestamp: OffsetDateTime::now_utc(),
+                from: Default::default(),
+                to: Default::default(),
+                sender: Default::default(),
+                cc: Default::default(),
+                bcc: Default::default(),
+                subject: Default::default(),
+                in_reply_to: Default::default(),
+                seen: Default::default(),
+                uid: 0,
+                message_id: None,
+                timestamp: None,
+            },
             body: Default::default(),
             attachements: Default::default(),
-            uid: 0,
-            message_id: None,
-            timestamp: None,
         }
     }
 }
@@ -406,48 +568,40 @@ impl Display for Email {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "<subject: '{:?}', uid {}, from {:?}, to {:?}>",
-            self.subject.as_ref(),
-            self.uid,
-            self.from,
-            self.to
+            "<{}, body: {} bytes, {} attachements>",
+            self.envelope,
+            self.body.as_ref().map_or(0, |b| b.len()),
+            self.attachements.len(),
         )
     }
 }
 
 impl Email {
-    pub(crate) fn load_from_db(mailbox: &Mailbox, uid: u32, db: &Connection) -> Result<Self> {
+    pub(crate) fn load_from_db(
+        mailbox: &Mailbox,
+        uid: u32,
+        db: &Connection,
+    ) -> Result<Option<Self>> {
+        let Some(envelope) = Envelope::load(mailbox, uid, db)? else {
+            return Ok(None);
+        };
         let email = db
             .query_one(
                 "SELECT
-                     message_id, timestamp, internal_timestamp, subject, in_reply_to, seen, body
+                    body
                  FROM emails
                  WHERE account=?1 AND mailbox=?2 AND uid=?3",
                 (&mailbox.account, &mailbox.mailbox, uid),
                 |r| {
                     Ok(Email {
-                        uid,
-                        message_id: r.get(0)?,
-                        timestamp: match r.get(1)? {
-                            Some(v) => OffsetDateTime::from_unix_timestamp(v).ok(),
-                            None => None,
-                        },
-                        internal_timestamp: OffsetDateTime::from_unix_timestamp(r.get(2)?).unwrap(),
-                        from: Vec::with_capacity(1),
-                        to: Vec::with_capacity(1),
-                        sender: Vec::with_capacity(1),
-                        cc: Vec::new(),
-                        bcc: Vec::new(),
-                        subject: r.get(3)?,
-                        in_reply_to: r.get(4)?,
-                        seen: r.get(5)?,
-                        body: r.get(6)?,
+                        envelope,
+                        body: r.get(0)?,
                         attachements: Vec::new(),
                     })
                 },
             )
             .context("loading email metadata")?;
-        Ok(email)
+        Ok(Some(email))
     }
 
     pub(crate) fn save_to_db(&self, mailbox: &Mailbox, db: &mut Connection) -> Result<()> {
@@ -460,46 +614,45 @@ impl Email {
             ) VALUES (
                 ?1, ?2, ?3, ?4, 
                 ?5, ?6, ?7, ?8, ?9, ?10
-
             )",
             (
                 &mailbox.account,
                 &mailbox.mailbox,
-                self.uid,
-                &self.message_id,
-                self.timestamp.map(|v| v.unix_timestamp()),
-                self.internal_timestamp.unix_timestamp(),
-                &self.subject,
-                &self.in_reply_to,
-                self.seen,
+                self.envelope.uid,
+                &self.envelope.message_id,
+                self.envelope.timestamp.map(|v| v.unix_timestamp()),
+                self.envelope.internal_timestamp.unix_timestamp(),
+                &self.envelope.subject,
+                &self.envelope.in_reply_to,
+                self.envelope.seen,
                 &self.body,
             ),
         )?;
-        for addr in &self.from {
+        for addr in &self.envelope.from {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (&mailbox.account, &mailbox.mailbox, self.uid, AddrType::From, &addr.name, &addr.email )).context("inserting email address")?;
+                    (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::From, &addr.name, &addr.email )).context("inserting email address")?;
         }
-        for addr in &self.to {
+        for addr in &self.envelope.to {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (&mailbox.account, &mailbox.mailbox, self.uid, AddrType::To, &addr.name, &addr.email )).context("inserting email address")?;
+                    (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::To, &addr.name, &addr.email )).context("inserting email address")?;
         }
-        for addr in &self.sender {
+        for addr in &self.envelope.sender {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (&mailbox.account, &mailbox.mailbox, self.uid, AddrType::Sender, &addr.name, &addr.email )).context("inserting email address")?;
+                    (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::Sender, &addr.name, &addr.email )).context("inserting email address")?;
         }
-        for addr in &self.cc {
+        for addr in &self.envelope.cc {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (&mailbox.account, &mailbox.mailbox, self.uid, AddrType::Cc, &addr.name, &addr.email )).context("inserting email address")?;
+                    (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::Cc, &addr.name, &addr.email )).context("inserting email address")?;
         }
-        for addr in &self.bcc {
+        for addr in &self.envelope.bcc {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    (&mailbox.account, &mailbox.mailbox, self.uid, AddrType::Bcc, &addr.name, &addr.email )).context("inserting email address")?;
+                    (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::Bcc, &addr.name, &addr.email )).context("inserting email address")?;
         }
 
         for (name, data) in &self.attachements {
             tx.execute(
                 "INSERT INTO email_attachements(account, mailbox, uid, name, content) VALUES(?1, ?2, ?3, ?4, ?5)",
-                (&mailbox.account, &mailbox.mailbox, self.uid, name, data),
+                (&mailbox.account, &mailbox.mailbox, self.envelope.uid, name, data),
             )?;
         }
         tx.commit().context("committing transaction")?;
@@ -531,70 +684,6 @@ fn parse_str(s: &[u8]) -> Box<str> {
             Box::from(String::from_utf8_lossy(s))
         }
     }
-}
-
-pub(crate) fn load_mbox_emails(
-    mailbox: &Mailbox,
-    selector: &EmailSelector,
-    amount: i64,
-    db: &Connection,
-) -> Result<Vec<Envelope>> {
-    let start = Instant::now();
-    let condition = match selector {
-        EmailSelector::Latest => "1",
-        EmailSelector::Before { ts, uid, inclusive } => &format!(
-            "ts <= {} AND e.uid {} {}",
-            ts.unix_timestamp(),
-            if *inclusive { "<=" } else { "<" },
-            uid
-        ),
-        EmailSelector::After { ts, uid, inclusive } => &format!(
-            "ts >= {} AND e.uid {} {}",
-            ts.unix_timestamp(),
-            if *inclusive { ">=" } else { ">" },
-            uid
-        ),
-    };
-    let mut stmt = db.prepare(&format!("SELECT e.uid, a.name, a.email, message_id, in_reply_to, COALESCE(timestamp, internal_timestamp) ts, subject
-            FROM emails e
-            JOIN email_addresses a
-            ON e.account = a.account AND e.mailbox = a.mailbox AND e.uid = a.uid
-            WHERE a.type = 1 AND e.account = ?1 AND e.mailbox = ?2 AND ( {} )
-            ORDER BY ts DESC, e.uid DESC
-            LIMIT ?3", condition)
-        )?;
-    let mut rows = stmt.query((&mailbox.account, &mailbox.mailbox, amount))?;
-    let mut result = Vec::with_capacity(10);
-    while let Some(row) = rows.next()? {
-        let ts: i64 = row.get(5)?;
-        let timestamp = OffsetDateTime::from_unix_timestamp(ts)?;
-        let subject: Option<Box<str>> = row.get(6)?;
-        let msg = Envelope {
-            uid: row.get(0)?,
-            subject: subject.unwrap_or(Box::from("")),
-            timestamp,
-            from: Address {
-                email: row.get(2)?,
-                name: row.get(1)?,
-            },
-            // TODO: fill those
-            to: Vec::new(),
-            cc: Vec::new(),
-            bcc: Vec::new(),
-            seen: false,
-            id: row.get(3)?,
-            in_reply_to: row.get(4)?,
-            thread_root: None,
-        };
-        result.push(msg);
-    }
-
-    debug!(
-        "loaded {} emails from {mailbox} in {:#?}",
-        result.len(),
-        start.elapsed()
-    );
-    Ok(result)
 }
 
 mod test {

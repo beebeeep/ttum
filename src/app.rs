@@ -11,7 +11,7 @@ use crate::{
     content_widget::Content,
     emails_widget::EmailsList,
     imap::{self},
-    mail::{Account, Email, Mailbox, MailboxWithMetadata, load_mbox_emails},
+    mail::{Account, Email, Envelope, Mailbox, MailboxWithMetadata},
     mailboxes_widget::MailboxesList,
     model::{
         ActivePane, EmailSelector, LastPressedKey, Message, Model, ReindexStatus, RunningState,
@@ -99,7 +99,7 @@ impl<'a> App<'a> {
             while let Some(msg) = current_msg.take() {
                 current_msg = match self.update(msg) {
                     Ok(msg) => msg,
-                    Err(e) => Some(Message::Error(format!("{e:#?}").into_boxed_str())),
+                    Err(e) => Some(Message::Error(format!("{e:#}").into_boxed_str())),
                 };
             }
             // Render the current view
@@ -176,7 +176,7 @@ impl<'a> App<'a> {
             .title(" Error ")
             .title_bottom(" Press Enter or Esc to dismiss ")
             .title_alignment(ratatui::layout::Alignment::Center)
-            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_type(ratatui::widgets::BorderType::Double)
             .title_style(Style::default().bold())
             .border_style(COLOR_SCHEME.err_text_style());
         let msg = Paragraph::new(self.model.error_message.as_ref().unwrap().to_string())
@@ -270,6 +270,9 @@ impl<'a> App<'a> {
                 KeyCode::Enter if key.modifiers == KeyModifiers::ALT => {
                     Some(Message::EmailComposed)
                 }
+                KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
+                    Some(Message::EmailComposed)
+                }
                 _ => Some(Message::TextInput(key)),
             },
             RunningState::Reindex => match key.code {
@@ -286,9 +289,20 @@ impl<'a> App<'a> {
     fn update(&mut self, msg: Message) -> Result<Option<Message>> {
         Ok(match msg {
             Message::Error(msg) => {
-                self.model.prev_running_state = Some(self.model.running_state.clone());
+                error!(
+                    "error in running state {:?}, prev state {:?}: {msg}",
+                    self.model.running_state, self.model.prev_running_state
+                );
+                if self.model.prev_running_state.is_none() {
+                    self.model.prev_running_state = Some(self.model.running_state.clone());
+                }
                 self.model.running_state = RunningState::Error;
-                self.model.error_message = Some(msg);
+                if let Some(s) = &mut self.model.error_message {
+                    s.push_str("\n");
+                    s.push_str(&msg);
+                } else {
+                    self.model.error_message = Some(String::from(msg));
+                };
                 None
             }
             Message::ErrorAck => {
@@ -370,7 +384,7 @@ impl<'a> App<'a> {
         for msg in messages {
             match self.update(msg) {
                 Ok(Some(r)) => results.push(r),
-                Err(e) => results.push(Message::Error(format!("{e:#?}").into_boxed_str())),
+                Err(e) => results.push(Message::Error(format!("{e:#}").into_boxed_str())),
                 _ => {}
             }
         }
@@ -422,7 +436,8 @@ impl<'a> App<'a> {
             return Ok(None);
         };
         let mailbox = self.model.mbox_pane.current_mailbox();
-        self.model.content_pane.email = Some(Email::load_from_db(&mailbox, uid, &self.db)?);
+        self.model.content_pane.email =
+            Some(Email::load_from_db(&mailbox, uid, &self.db)?.ok_or(anyhow!("email not found"))?);
         Ok(None)
     }
 
@@ -496,7 +511,7 @@ impl<'a> App<'a> {
 
     fn load_mailbox(&mut self, mailbox: &Mailbox) -> Result<Option<Message>> {
         let emails = {
-            load_mbox_emails(mailbox, &EmailSelector::Latest, 50, &self.db)
+            Envelope::load_many(mailbox, &EmailSelector::Latest, 50, &self.db)
                 .context("loading mailbox")?
         };
         self.model.emails_pane.emails = VecDeque::from(emails);
@@ -510,20 +525,20 @@ impl<'a> App<'a> {
             return self.load_mailbox(mailbox);
         };
         let selected_uid = current_email.uid;
-        let emails_before = load_mbox_emails(
+        let emails_before = Envelope::load_many(
             mailbox,
             &EmailSelector::Before {
-                ts: current_email.timestamp,
+                ts: *current_email.get_ts(),
                 uid: current_email.uid,
                 inclusive: false,
             },
             50,
             &self.db,
         )?;
-        let emails_after = load_mbox_emails(
+        let emails_after = Envelope::load_many(
             mailbox,
             &EmailSelector::After {
-                ts: current_email.timestamp,
+                ts: *current_email.get_ts(),
                 uid: current_email.uid,
                 inclusive: true,
             },
@@ -555,7 +570,7 @@ impl<'a> App<'a> {
         selector: &EmailSelector,
     ) -> Result<Option<Message>> {
         let emails =
-            load_mbox_emails(mailbox, selector, 10, &self.db).context("loading mailbox")?;
+            Envelope::load_many(mailbox, selector, 10, &self.db).context("loading mailbox")?;
         match selector {
             EmailSelector::Latest => {}
             EmailSelector::Before { .. } => self.model.emails_pane.append_emails(emails),

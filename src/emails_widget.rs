@@ -42,7 +42,7 @@ impl EmailsList {
                 self.table_state.select(Some(self.selected_email));
                 if self.selected_email == 0 {
                     Some(Message::LoadMoreMails(EmailSelector::After {
-                        ts: self.emails[self.selected_email].timestamp,
+                        ts: self.emails[self.selected_email].get_ts().clone(),
                         uid: self.emails[self.selected_email].uid,
                         inclusive: false,
                     }))
@@ -57,7 +57,7 @@ impl EmailsList {
                     self.selected_email = self.emails.len() - 1;
                     self.table_state.select(Some(self.selected_email));
                     Some(Message::LoadMoreMails(EmailSelector::Before {
-                        ts: self.emails[self.selected_email].timestamp,
+                        ts: self.emails[self.selected_email].get_ts().clone(),
                         uid: self.emails[self.selected_email].uid,
                         inclusive: false,
                     }))
@@ -150,12 +150,16 @@ impl Widget for &mut EmailsList {
             .bg(COLOR_SCHEME.cursor_bg);
 
         let rows = self.emails.iter().map(|msg| {
-            let from = String::from(&msg.from);
-            let local_offset = time::UtcOffset::current_local_offset().unwrap();
-            let ts = if OffsetDateTime::now_utc() - msg.timestamp < Duration::from_hours(24) {
-                msg.timestamp.to_offset(local_offset).format(&FMT_TIME_ONLY)
+            let from = if let Some(f) = &msg.from {
+                String::from(f)
             } else {
-                msg.timestamp.to_offset(local_offset).format(&FMT_DATETIME)
+                String::default()
+            };
+            let local_offset = time::UtcOffset::current_local_offset().unwrap();
+            let ts = if OffsetDateTime::now_utc() - *msg.get_ts() < Duration::from_hours(24) {
+                msg.get_ts().to_offset(local_offset).format(&FMT_TIME_ONLY)
+            } else {
+                msg.get_ts().to_offset(local_offset).format(&FMT_DATETIME)
             }
             .unwrap();
             Row::new(vec![ts, from, msg.subject.clone().into_string()])
