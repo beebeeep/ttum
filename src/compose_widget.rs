@@ -1,13 +1,25 @@
+use anyhow::{Context, Result};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::Line,
     widgets::{Block, BorderType, Clear, Widget},
 };
 use ratatui_textarea::TextArea;
 
-use crate::{color_scheme::COLOR_SCHEME, mail, util::centered_rect};
+use crate::{
+    color_scheme::COLOR_SCHEME,
+    mail::{self, Email},
+    model::{Message, ScrollDirection},
+    util::centered_rect,
+};
+const FLD_ADDR_TO: usize = 0;
+const FLD_ADDR_CC: usize = 1;
+const FLD_ADDR_BCC: usize = 2;
+const FLD_SUBJECT: usize = 3;
+const FLD_MESSAGE: usize = 4;
 
 struct LabeledEdit<'a, 'b> {
     label: &'static str,
@@ -36,45 +48,107 @@ impl Widget for &LabeledEdit<'_, '_> {
 }
 
 pub(crate) struct ComposeView<'a> {
-    account: Box<str>,
-    AddrToText: TextArea<'a>,
-    AddrCcText: TextArea<'a>,
-    AddrBccText: TextArea<'a>,
-    SubjectText: TextArea<'a>,
-    BodyText: TextArea<'a>,
+    email: Box<str>,
+    text_areas: Vec<TextArea<'a>>,
+    active_text_area: usize,
 }
 
 impl<'a> ComposeView<'a> {
-    pub(crate) fn new_mail(account: Box<str>) -> Self {
-        Self {
-            account,
-            AddrToText: Default::default(),
-            AddrCcText: Default::default(),
-            AddrBccText: Default::default(),
-            SubjectText: Default::default(),
-            BodyText: Default::default(),
+    pub(crate) fn new_mail(email: Box<str>) -> Self {
+        let mut s = Self {
+            email,
+            text_areas: vec![
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ],
+            active_text_area: 0,
+        };
+        s.on_focus_change();
+        for ta in &mut s.text_areas {
+            ta.set_style(COLOR_SCHEME.text_style());
+            ta.set_cursor_line_style(Style::default());
         }
+        let msg_block = Block::bordered().border_type(BorderType::Rounded);
+        s.text_areas[FLD_MESSAGE].set_block(msg_block);
+        s
     }
 
-    pub(crate) fn reply_to(account: Box<str>, msg: &mail::Email) -> Self {
-        let mut s = Self {
-            account,
-            AddrToText: TextArea::from([msg
-                .sender
-                .iter()
-                .map(|a| a.email.as_ref())
-                .collect::<Vec<&str>>()
-                .join(", ")]),
-            AddrCcText: Default::default(),
-            AddrBccText: Default::default(),
-            SubjectText: TextArea::from([format!(
-                "Re: {}",
-                msg.subject.as_ref().unwrap_or(&Box::from(""))
-            )]),
-            BodyText: Default::default(),
-        };
-        s.SubjectText.set_style(COLOR_SCHEME.text_style());
+    pub(crate) fn reply_to(email: Box<str>, msg: &mail::Email) -> Self {
+        let mut s = Self::new_mail(email);
+        s.text_areas[FLD_SUBJECT].insert_str(format!(
+            "Re: {}",
+            msg.subject.as_ref().unwrap_or(&Box::from(""))
+        ));
+        s.on_focus_change();
         s
+    }
+    pub(crate) fn key_input(&mut self, k: KeyEvent) -> Option<Message> {
+        if k.code == KeyCode::Enter && self.active_text_area != FLD_MESSAGE {
+            return Some(Message::FocusNext);
+        }
+        self.text_areas[self.active_text_area].input(k);
+        None
+    }
+
+    pub(crate) fn focus_prev(&mut self) -> Option<Message> {
+        self.active_text_area =
+            (self.active_text_area + self.text_areas.len() - 1) % self.text_areas.len();
+        self.on_focus_change();
+        None
+    }
+
+    pub(crate) fn focus_next(&mut self) -> Option<Message> {
+        self.active_text_area = (self.active_text_area + 1) % self.text_areas.len();
+        self.on_focus_change();
+        None
+    }
+
+    pub(crate) fn get_composed_email(&self) -> Result<lettre::Message> {
+        let mut builder = lettre::Message::builder()
+            .from(self.email.parse()?)
+            .subject(
+                self.text_areas[FLD_SUBJECT]
+                    .lines()
+                    .first()
+                    .unwrap_or(&String::from("")),
+            )
+            .header(lettre::message::header::ContentType::TEXT_PLAIN);
+
+        let addrs_to = self.text_areas[FLD_ADDR_TO]
+            .lines()
+            .first()
+            .context("missing recepient")?;
+        for addr in addrs_to.split(",") {
+            builder = builder.to(addr.parse().context("parsing recipient")?);
+        }
+
+        if let Some(addrs_cc) = self.text_areas[FLD_ADDR_CC].lines().first() {
+            for addr in addrs_cc.split(",") {
+                builder = builder.cc(addr.parse().context("parsing CC")?);
+            }
+        }
+
+        if let Some(addrs_cc) = self.text_areas[FLD_ADDR_BCC].lines().first() {
+            for addr in addrs_cc.split(",") {
+                builder = builder.bcc(addr.parse().context("parsing BCC")?);
+            }
+        }
+
+        let body = self.text_areas[FLD_MESSAGE].lines().join("\n");
+        builder.body(body).context("building message")
+    }
+
+    fn on_focus_change(&mut self) {
+        for (i, tv) in self.text_areas.iter_mut().enumerate() {
+            if i == self.active_text_area {
+                tv.set_cursor_style(Style::default().add_modifier(Modifier::REVERSED));
+            } else {
+                tv.set_cursor_style(Style::default());
+            }
+        }
     }
 }
 
@@ -96,13 +170,20 @@ impl Widget for &ComposeView<'_> {
         .spacing(0)
         .horizontal_margin(1)
         .split(block.inner(window_area));
+        let addrs_layout = Layout::horizontal(vec![
+            Constraint::Percentage(50),
+            Constraint::Fill(1),
+            Constraint::Fill(1),
+        ])
+        .spacing(1)
+        .split(layout[0]);
 
         Clear.render(window_area, buf);
         block.render(window_area, buf);
-        LabeledEdit::new("To: ", &self.AddrToText).render(layout[0], buf);
-        LabeledEdit::new("Subject: ", &self.SubjectText).render(layout[1], buf);
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .render(layout[2], buf);
+        LabeledEdit::new("To: ", &self.text_areas[FLD_ADDR_TO]).render(addrs_layout[0], buf);
+        LabeledEdit::new("Cc: ", &self.text_areas[FLD_ADDR_CC]).render(addrs_layout[1], buf);
+        LabeledEdit::new("Bcc: ", &self.text_areas[FLD_ADDR_BCC]).render(addrs_layout[2], buf);
+        LabeledEdit::new("Subject: ", &self.text_areas[FLD_SUBJECT]).render(layout[1], buf);
+        self.text_areas[FLD_MESSAGE].render(layout[2], buf);
     }
 }

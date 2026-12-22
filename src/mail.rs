@@ -119,7 +119,10 @@ pub(crate) struct Envelope {
     pub(crate) uid: u32,
     pub(crate) subject: Box<str>,
     pub(crate) timestamp: OffsetDateTime,
-    pub(crate) addresses: Vec<Address>, // from address for inboxes, to address for outboxes
+    pub(crate) from: Address,
+    pub(crate) to: Vec<Address>,
+    pub(crate) cc: Vec<Address>,
+    pub(crate) bcc: Vec<Address>,
     pub(crate) seen: bool,
     pub(crate) id: Option<Box<str>>,
     pub(crate) in_reply_to: Option<Box<str>>,
@@ -228,32 +231,83 @@ impl MailboxWithMetadata {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Account {
     pub(crate) name: Box<str>,
-    pub(crate) url: url::Url,
-    pub(crate) user: Box<str>,
-    pub(crate) password: Box<str>,
-    pub(crate) starttls: bool,
+    pub(crate) email: Box<str>,
+    pub(crate) imap_url: url::Url,
+    pub(crate) imap_user: Box<str>,
+    pub(crate) imap_password: Box<str>,
+    pub(crate) imap_starttls: bool,
+    pub(crate) smtp_url: Box<str>,
 }
 
 impl Account {
     pub(crate) fn load(name: &str, db: &Connection) -> Result<Self> {
-        let (host, port, user, password, starttls): (Box<str>, u16, Box<str>, Box<str>, bool) = db
-            .query_one(
-                "SELECT host, port, login, password, starttls FROM accounts WHERE name=?1",
-                [name],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
-
-        Ok(Self {
-            name: Box::from(name),
-            url: url::Url::parse(&format!(
-                "{}://{host}:{port}",
-                if starttls { "imap" } else { "imaps" }
-            ))?,
+        let (
+            email,
+            host,
+            port,
             user,
             password,
             starttls,
+            smtp_host,
+            smtp_port,
+            smtp_user,
+            smtp_password,
+            smtp_starttls,
+        ): (
+            Box<str>,
+            Box<str>,
+            u16,
+            Box<str>,
+            Box<str>,
+            bool,
+            Box<str>,
+            u16,
+            Box<str>,
+            Box<str>,
+            bool,
+        ) = db.query_one(
+            "SELECT
+                    email, imap_host, imap_port, imap_login, imap_password, imap_starttls,
+                    smtp_host, smtp_port, smtp_login, smtp_password, smtp_starttls,
+                FROM accounts WHERE name=?1",
+            [name],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            },
+        )?;
+
+        let smtp_url = if smtp_starttls {
+            format!("smtp://{smtp_user}:{smtp_password}@{smtp_host}:{smtp_port}?tls=required")
+                .into_boxed_str()
+        } else {
+            format!("smtps://{smtp_user}:{smtp_password}@{smtp_host}:{smtp_port}").into_boxed_str()
+        };
+        Ok(Self {
+            name: Box::from(name),
+            email,
+            imap_url: url::Url::parse(&format!(
+                "{}://{host}:{port}",
+                if starttls { "imap" } else { "imaps" }
+            ))?,
+            imap_user: user,
+            imap_password: password,
+            imap_starttls: starttls,
+            smtp_url,
         })
     }
 
@@ -278,12 +332,16 @@ impl Account {
 
     pub(crate) fn get_client(&self) -> Result<ImapClientStd> {
         let mut opts = ImapClientStdConnectOptions::default();
-        opts.session.starttls = self.starttls;
+        opts.session.starttls = self.imap_starttls;
         let (mut client, _) =
-            ImapClientStd::connect(&self.url, opts).context("connecting to IMAP server")?;
+            ImapClientStd::connect(&self.imap_url, opts).context("connecting to IMAP server")?;
 
         client
-            .login(&self.user, &self.password, ImapLoginOptions::default())
+            .login(
+                &self.imap_user,
+                &self.imap_password,
+                ImapLoginOptions::default(),
+            )
             .context("authenticating with IMAP server")?;
         client
             .enable(VecN::from([CapabilityEnable::try_from("QRESYNC").unwrap()]))
@@ -292,32 +350,13 @@ impl Account {
     }
 
     pub(crate) fn load_all(db: &Connection) -> Result<HashMap<Box<str>, Self>> {
-        let mut stmt =
-            db.prepare("SELECT name, host, port, login, password, starttls FROM accounts")?;
+        let mut stmt = db.prepare("SELECT name FROM accounts")?;
         let mut rows = stmt.query([])?;
         let mut result = HashMap::new();
         while let Some(r) = rows.next()? {
-            let (name, host, port, user, password, starttls) = (
-                r.get::<_, Box<str>>(0)?,
-                r.get::<_, Box<str>>(1)?,
-                r.get::<_, u16>(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            );
-            result.insert(
-                name.clone(),
-                Self {
-                    name: name,
-                    url: url::Url::parse(&format!(
-                        "{}://{host}:{port}",
-                        if starttls { "imap" } else { "imaps" }
-                    ))?,
-                    user,
-                    password,
-                    starttls,
-                },
-            );
+            let name: Box<str> = r.get(0)?;
+            let acc = Self::load(&name, db)?;
+            result.insert(name, acc);
         }
 
         Ok(result)
@@ -494,38 +533,6 @@ fn parse_str(s: &[u8]) -> Box<str> {
     }
 }
 
-pub fn connect_to_accounts(
-    db: &Connection,
-) -> Result<HashMap<Box<str>, imap::Session<TlsStream<TcpStream>>>> {
-    let connector = TlsConnector::new().context("initializing TLS")?;
-    let mut stmt =
-        db.prepare("SELECT name, host, port, login, password, starttls FROM accounts")?;
-    let mut rows = stmt.query([]).context("querying the database")?;
-    let mut connections = HashMap::with_capacity(2);
-    while let Some(r) = rows.next()? {
-        let account: Box<str> = r.get(0)?;
-        let host: Box<str> = r.get(1)?;
-        let port: u16 = r.get(2)?;
-        let user: Box<str> = r.get(3)?;
-        let password: Box<str> = r.get(4)?;
-        let starttls: bool = r.get(5)?;
-        let client = if starttls {
-            imap::connect_starttls((host.as_ref(), port), &host, &connector)
-                .context("connecting to server")?
-        } else {
-            imap::connect((host.as_ref(), port), &host, &connector)
-                .context("connecting to server")?
-        };
-        let mut session = client
-            .login(user, password)
-            .map_err(|e| e.0)
-            .context(format!("authenticating with {account}"))?;
-        session.run_command_and_check_ok("ENABLE UTF8=ACCEPT")?;
-        connections.insert(account, session);
-    }
-    Ok(connections)
-}
-
 pub(crate) fn load_mbox_emails(
     mailbox: &Mailbox,
     selector: &EmailSelector,
@@ -566,13 +573,17 @@ pub(crate) fn load_mbox_emails(
             uid: row.get(0)?,
             subject: subject.unwrap_or(Box::from("")),
             timestamp,
-            addresses: vec![Address {
+            from: Address {
                 email: row.get(2)?,
                 name: row.get(1)?,
-            }],
+            },
+            // TODO: fill those
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
             seen: false,
-            id: row.get(2)?,
-            in_reply_to: row.get(3)?,
+            id: row.get(3)?,
+            in_reply_to: row.get(4)?,
             thread_root: None,
         };
         result.push(msg);

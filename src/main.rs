@@ -11,7 +11,20 @@ fn init_db(file: &str) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")
         .context("enabling FKs")?;
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS accounts(name TEXT, host TEXT, port INTEGER, login TEXT, password TEXT, starttls INTEGER, PRIMARY KEY(name))",
+        "CREATE TABLE IF NOT EXISTS accounts(
+            name TEXT,
+            email TEXT,
+            imap_host TEXT,
+            imap_port INTEGER,
+            imap_login TEXT,
+            imap_password TEXT,
+            imap_starttls INTEGER,
+            smtp_host TEXT DEFAULT NULL,
+            smtp_port INTEGER DEFAULT NULL,
+            smtp_login TEXT DEFAULT NULL,
+            smtp_password TEXT DEFAULT NULL,
+            smtp_starttls INTEGER DEFAULT NULL,
+         PRIMARY KEY(name))",
         (),
     )?;
     conn.execute(

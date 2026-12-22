@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt::Display,
     time::{Duration, Instant},
 };
@@ -12,7 +13,7 @@ use crate::{
     compose_widget::ComposeView,
     content_widget::Content,
     emails_widget::EmailsList,
-    mail::{Email, Mailbox, MailboxWithMetadata},
+    mail::{Account, Email, Mailbox, MailboxWithMetadata},
     mailboxes_widget::MailboxesList,
 };
 
@@ -40,6 +41,9 @@ pub(crate) struct ReindexStatus {
 }
 
 pub(crate) struct Model<'a> {
+    pub(crate) error_message: Option<Box<str>>,
+    pub(crate) prev_running_state: Option<RunningState>,
+    pub(crate) accounts: HashMap<Box<str>, Account>,
     pub(crate) running_state: RunningState,
     pub(crate) active_pane: ActivePane,
     pub(crate) reindex_status: ReindexStatus,
@@ -59,12 +63,13 @@ pub(crate) enum ActivePane {
     Content,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) enum RunningState {
     #[default]
     MainView,
     ComposeMail,
     Reindex,
+    Error,
     Done,
 }
 
@@ -78,7 +83,10 @@ pub(crate) enum ScrollDirection {
 
 #[derive(Debug)]
 pub(crate) enum Message {
+    Error(Box<str>),
+    ErrorAck,
     KeyPress(KeyEvent),
+    TextInput(KeyEvent),
     ReindexMailbox(Mailbox),
     LoadMoreMails(EmailSelector),
     MailboxChange(Mailbox),
@@ -105,6 +113,8 @@ pub(crate) enum Message {
     },
     ShowComposeWindow(Box<str>),
     CloseComposeWindow,
+    EmailComposed,
+
     Quit,
 }
 

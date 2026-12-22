@@ -20,12 +20,13 @@ use crate::{
     util::centered_rect,
 };
 use anyhow::{Context, Result, anyhow};
+use crossterm::event::KeyModifiers;
 use ratatui::{
     Frame,
     crossterm::event::{self, Event, KeyCode},
     layout::{Constraint, Layout, Margin, Rect},
-    style::Style,
-    widgets::{Block, Clear, LineGauge, ListState, Paragraph, TableState, Widget},
+    style::{Color, Style},
+    widgets::{Block, Clear, LineGauge, ListState, Paragraph, TableState, Widget, Wrap},
 };
 use tracing::{debug, error};
 
@@ -45,6 +46,9 @@ impl<'a> App<'a> {
         let (events_tx, events_rx) = mpsc::channel();
         let mut r = Self {
             model: Model {
+                error_message: None,
+                prev_running_state: None,
+                accounts: Account::load_all(&db)?,
                 running_state: RunningState::MainView,
                 active_pane: ActivePane::Mailboxes,
                 status_bar_text: String::new(),
@@ -95,10 +99,7 @@ impl<'a> App<'a> {
             while let Some(msg) = current_msg.take() {
                 current_msg = match self.update(msg) {
                     Ok(msg) => msg,
-                    Err(e) => {
-                        error!("error while processing message: {e:#}");
-                        continue;
-                    }
+                    Err(e) => Some(Message::Error(format!("{e:#?}").into_boxed_str())),
                 };
             }
             // Render the current view
@@ -108,14 +109,19 @@ impl<'a> App<'a> {
     }
 
     fn view(&mut self, frame: &mut Frame) {
+        self.render(self.model.running_state.clone(), frame);
+    }
+
+    fn render(&mut self, state: RunningState, frame: &mut Frame) {
         let layout =
             Layout::vertical([Constraint::Fill(1), Constraint::Max(1)]).split(frame.area());
         self.status_bar(frame, layout[1]);
-        match &self.model.running_state {
+        match state {
             RunningState::MainView => self.main_view(frame, layout[0]),
             RunningState::Done => {}
             RunningState::ComposeMail => self.compose_view(frame, layout[0]),
             RunningState::Reindex => self.reindex_view(frame, layout[0]),
+            RunningState::Error => self.error_view(frame, layout[0]),
         }
     }
 
@@ -158,6 +164,27 @@ impl<'a> App<'a> {
     fn compose_view(&mut self, frame: &mut Frame, area: Rect) {
         self.main_view(frame, area);
         frame.render_widget(&self.model.compose_window, area);
+    }
+
+    fn error_view(&mut self, frame: &mut Frame, area: Rect) {
+        self.render(
+            self.model.prev_running_state.as_ref().unwrap().clone(),
+            frame,
+        );
+        let window_area = centered_rect(area, 16, 10, 16, 10);
+        let block = Block::bordered()
+            .title(" Error ")
+            .title_bottom(" Press Enter or Esc to dismiss ")
+            .title_alignment(ratatui::layout::Alignment::Center)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .title_style(Style::default().bold())
+            .border_style(COLOR_SCHEME.err_text_style());
+        let msg = Paragraph::new(self.model.error_message.as_ref().unwrap().to_string())
+            .style(COLOR_SCHEME.err_text_style())
+            .centered()
+            .wrap(Wrap { trim: false })
+            .block(block);
+        frame.render_widget(msg, window_area);
     }
 
     fn reindex_view(&mut self, frame: &mut Frame, area: Rect) {
@@ -205,6 +232,7 @@ impl<'a> App<'a> {
     fn handle_key(&self, key: event::KeyEvent) -> Option<Message> {
         match self.model.running_state {
             RunningState::MainView => match key.code {
+                KeyCode::Char('e') => Some(Message::Error(Box::from("some test error"))),
                 KeyCode::Char('q') => Some(Message::Quit),
                 KeyCode::Left | KeyCode::Char('h') => Some(Message::Scroll(ScrollDirection::Left)),
                 KeyCode::Down | KeyCode::Char('j') => Some(Message::Scroll(ScrollDirection::Down)),
@@ -221,7 +249,9 @@ impl<'a> App<'a> {
                         visible: false,
                     })
                 }
-                KeyCode::Char('c') if matches!(self.model.active_pane, ActivePane::Mailboxes) => {
+                KeyCode::Char('c') | KeyCode::Char('n')
+                    if matches!(self.model.active_pane, ActivePane::Mailboxes) =>
+                {
                     Some(Message::ShowComposeWindow(
                         self.model.mbox_pane.current_mailbox().account,
                     ))
@@ -235,10 +265,19 @@ impl<'a> App<'a> {
                 KeyCode::Esc if self.model.last_key.is_double(&KeyCode::Esc) => {
                     Some(Message::CloseComposeWindow)
                 }
-                _ => None,
+                KeyCode::Tab => Some(Message::FocusNext),
+                KeyCode::BackTab => Some(Message::FocusPrev),
+                KeyCode::Enter if key.modifiers == KeyModifiers::ALT => {
+                    Some(Message::EmailComposed)
+                }
+                _ => Some(Message::TextInput(key)),
             },
             RunningState::Reindex => match key.code {
                 KeyCode::Char('q') => Some(Message::Quit),
+                _ => None,
+            },
+            RunningState::Error => match key.code {
+                KeyCode::Enter | KeyCode::Esc => Some(Message::ErrorAck),
                 _ => None,
             },
         }
@@ -246,11 +285,23 @@ impl<'a> App<'a> {
 
     fn update(&mut self, msg: Message) -> Result<Option<Message>> {
         Ok(match msg {
+            Message::Error(msg) => {
+                self.model.prev_running_state = Some(self.model.running_state.clone());
+                self.model.running_state = RunningState::Error;
+                self.model.error_message = Some(msg);
+                None
+            }
+            Message::ErrorAck => {
+                self.model.running_state = self.model.prev_running_state.take().unwrap();
+                self.model.error_message = None;
+                None
+            }
             Message::KeyPress(k) => {
                 let r = self.handle_key(k);
                 self.model.last_key.save(&k.code);
                 r
             }
+            Message::TextInput(k) => self.process_input(k)?,
             Message::Scroll(direction) => self.handle_scroll(direction),
             Message::FocusNext => self.change_focus(true)?,
             Message::FocusPrev => self.change_focus(false)?,
@@ -302,27 +353,48 @@ impl<'a> App<'a> {
             }
             Message::ShowComposeWindow(account) => {
                 self.model.running_state = RunningState::ComposeMail;
-                self.model.compose_window = ComposeView::new_mail(account);
+                self.model.compose_window =
+                    ComposeView::new_mail(self.model.accounts.get(&account).unwrap().email.clone());
                 None
             }
             Message::CloseComposeWindow => {
                 self.model.running_state = RunningState::MainView;
                 None
             }
+            Message::EmailComposed => self.send_composed_email()?,
         })
     }
 
     fn process_batch(&mut self, messages: Vec<Message>) -> Result<Option<Message>> {
         let mut results = Vec::new();
         for msg in messages {
-            if let Some(r) = self.update(msg)? {
-                results.push(r)
+            match self.update(msg) {
+                Ok(Some(r)) => results.push(r),
+                Err(e) => results.push(Message::Error(format!("{e:#?}").into_boxed_str())),
+                _ => {}
             }
         }
         if results.len() > 1 {
             Ok(Some(Message::Batch(results)))
         } else {
             Ok(results.pop())
+        }
+    }
+
+    fn send_composed_email(&mut self) -> Result<Option<Message>> {
+        let email = self
+            .model
+            .compose_window
+            .get_composed_email()
+            .context("composing email")?;
+
+        Ok(None)
+    }
+
+    fn process_input(&mut self, k: event::KeyEvent) -> Result<Option<Message>> {
+        match self.model.running_state {
+            RunningState::ComposeMail => Ok(self.model.compose_window.key_input(k)),
+            _ => Ok(None),
         }
     }
 
@@ -386,28 +458,40 @@ impl<'a> App<'a> {
     }
 
     fn change_focus(&mut self, forward: bool) -> Result<Option<Message>> {
-        self.model.active_pane = if forward {
-            match self.model.active_pane {
-                ActivePane::Mailboxes => ActivePane::Emails,
-                ActivePane::Emails => ActivePane::Content,
-                ActivePane::Content => ActivePane::Mailboxes,
+        match self.model.running_state {
+            RunningState::MainView => {
+                self.model.active_pane = if forward {
+                    match self.model.active_pane {
+                        ActivePane::Mailboxes => ActivePane::Emails,
+                        ActivePane::Emails => ActivePane::Content,
+                        ActivePane::Content => ActivePane::Mailboxes,
+                    }
+                } else {
+                    match self.model.active_pane {
+                        ActivePane::Mailboxes => ActivePane::Content,
+                        ActivePane::Emails => ActivePane::Mailboxes,
+                        ActivePane::Content => ActivePane::Emails,
+                    }
+                };
+                self.model.mbox_pane.focused = false;
+                self.model.emails_pane.focused = false;
+                self.model.content_pane.focused = false;
+                match self.model.active_pane {
+                    ActivePane::Mailboxes => self.model.mbox_pane.focused = true,
+                    ActivePane::Emails => self.model.emails_pane.focused = true,
+                    ActivePane::Content => self.model.content_pane.focused = true,
+                }
+                Ok(None)
             }
-        } else {
-            match self.model.active_pane {
-                ActivePane::Mailboxes => ActivePane::Content,
-                ActivePane::Emails => ActivePane::Mailboxes,
-                ActivePane::Content => ActivePane::Emails,
+            RunningState::ComposeMail => {
+                if forward {
+                    Ok(self.model.compose_window.focus_next())
+                } else {
+                    Ok(self.model.compose_window.focus_prev())
+                }
             }
-        };
-        self.model.mbox_pane.focused = false;
-        self.model.emails_pane.focused = false;
-        self.model.content_pane.focused = false;
-        match self.model.active_pane {
-            ActivePane::Mailboxes => self.model.mbox_pane.focused = true,
-            ActivePane::Emails => self.model.emails_pane.focused = true,
-            ActivePane::Content => self.model.content_pane.focused = true,
+            _ => Ok(None),
         }
-        Ok(None)
     }
 
     fn load_mailbox(&mut self, mailbox: &Mailbox) -> Result<Option<Message>> {
@@ -501,7 +585,7 @@ impl<'a> App<'a> {
             .context("cleaning up db")?;
 
         let mb = mailbox.clone();
-        let account = Account::load(&mb.account, &self.db)?;
+        let account = self.model.accounts.get(&mb.account).unwrap().clone();
         thread::spawn(
             move || match imap::reindex_mailbox(&account, &mb, notifications.clone()) {
                 Ok(_) => {
@@ -521,12 +605,12 @@ impl<'a> App<'a> {
     }
 
     fn start_mailbox_updaters(&mut self) -> Result<()> {
-        let accounts = Account::load_all(&self.db).context("loading accounts")?;
-        for (_, account) in accounts {
+        for (_, account) in self.model.accounts.iter() {
             let notifications = self.events_tx.clone();
             let acc_mailboxes = account
                 .get_mailboxes(&self.db)
                 .context("loading mailboxes for account")?;
+            let account = account.clone();
             thread::spawn(move || {
                 imap::mailboxes_update_loop(
                     account,
