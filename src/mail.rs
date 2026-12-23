@@ -411,6 +411,8 @@ pub(crate) struct Account {
     pub(crate) imap_password: Box<str>,
     pub(crate) imap_starttls: bool,
     pub(crate) smtp_url: Box<str>,
+    pub(crate) smtp_user: Box<str>,
+    pub(crate) smtp_password: Box<str>,
 }
 
 impl Account {
@@ -419,9 +421,9 @@ impl Account {
             email,
             host,
             port,
-            user,
-            password,
-            starttls,
+            imap_user,
+            imap_password,
+            imap_starttls,
             smtp_host,
             smtp_port,
             smtp_user,
@@ -473,12 +475,14 @@ impl Account {
             email,
             imap_url: url::Url::parse(&format!(
                 "{}://{host}:{port}",
-                if starttls { "imap" } else { "imaps" }
+                if imap_starttls { "imap" } else { "imaps" }
             ))?,
-            imap_user: user,
-            imap_password: password,
-            imap_starttls: starttls,
+            imap_user,
+            imap_password,
+            imap_starttls,
             smtp_url,
+            smtp_user,
+            smtp_password,
         })
     }
 

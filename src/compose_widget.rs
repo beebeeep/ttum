@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     buffer::Buffer,
@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Widget},
 };
 use ratatui_textarea::TextArea;
+use tracing::debug;
 
 use crate::{
     color_scheme::COLOR_SCHEME,
@@ -48,14 +49,17 @@ impl Widget for &LabeledEdit<'_, '_> {
 }
 
 pub(crate) struct ComposeView<'a> {
+    account: Box<str>,
     email: Box<str>,
     text_areas: Vec<TextArea<'a>>,
     active_text_area: usize,
+    reply_to: Option<Box<str>>,
 }
 
 impl<'a> ComposeView<'a> {
-    pub(crate) fn new_mail(email: Box<str>) -> Self {
+    pub(crate) fn new_mail(account: Box<str>, email: Box<str>) -> Self {
         let mut s = Self {
+            account,
             email,
             text_areas: vec![
                 Default::default(),
@@ -65,6 +69,7 @@ impl<'a> ComposeView<'a> {
                 Default::default(),
             ],
             active_text_area: 0,
+            reply_to: None,
         };
         s.on_focus_change();
         for ta in &mut s.text_areas {
@@ -76,9 +81,15 @@ impl<'a> ComposeView<'a> {
         s
     }
 
-    pub(crate) fn reply_to(email: Box<str>, msg: &mail::Email) -> Self {
-        let mut s = Self::new_mail(email);
+    pub(crate) fn reply_to(account: Box<str>, email: Box<str>, msg: &mail::Email) -> Self {
+        let mut s = Self::new_mail(account, email);
         s.text_areas[FLD_SUBJECT].insert_str(format!("Re: {}", msg.envelope.subject));
+        s.reply_to = if let Some(id) = &msg.envelope.message_id {
+            Some(id.clone())
+        } else {
+            None
+        };
+        // TODO: citations?
         s.on_focus_change();
         s
     }
@@ -103,7 +114,7 @@ impl<'a> ComposeView<'a> {
         None
     }
 
-    pub(crate) fn get_composed_email(&self) -> Result<lettre::Message> {
+    pub(crate) fn get_composed_email(&self) -> Result<(Box<str>, lettre::Message)> {
         let mut builder = lettre::Message::builder()
             .from(self.email.parse()?)
             .subject(
@@ -118,24 +129,44 @@ impl<'a> ComposeView<'a> {
             .lines()
             .first()
             .context("missing recepient")?;
+        let mut recipients = 0;
         for addr in addrs_to.split(",") {
+            let addr = addr.trim();
+            if addr.is_empty() {
+                continue;
+            }
+            recipients += 1;
             builder = builder.to(addr.parse().context("parsing recipient")?);
+        }
+        if recipients < 1 {
+            return Err(anyhow!("Must include at least one recipient"));
         }
 
         if let Some(addrs_cc) = self.text_areas[FLD_ADDR_CC].lines().first() {
             for addr in addrs_cc.split(",") {
+                let addr = addr.trim();
+                if addr.is_empty() {
+                    continue;
+                }
+                debug!("cc {addr}");
                 builder = builder.cc(addr.parse().context("parsing CC")?);
             }
         }
 
-        if let Some(addrs_cc) = self.text_areas[FLD_ADDR_BCC].lines().first() {
-            for addr in addrs_cc.split(",") {
+        if let Some(addrs_bcc) = self.text_areas[FLD_ADDR_BCC].lines().first() {
+            for addr in addrs_bcc.split(",") {
+                let addr = addr.trim();
+                if addr.is_empty() {
+                    continue;
+                }
+                debug!("cc {addr}");
                 builder = builder.bcc(addr.parse().context("parsing BCC")?);
             }
         }
 
         let body = self.text_areas[FLD_MESSAGE].lines().join("\n");
-        builder.body(body).context("building message")
+        let message = builder.body(body).context("building message")?;
+        Ok((self.account.clone(), message))
     }
 
     fn on_focus_change(&mut self) {

@@ -48,11 +48,12 @@ pub(crate) struct Model<'a> {
     pub(crate) active_pane: ActivePane,
     pub(crate) reindex_status: ReindexStatus,
     pub(crate) status_bar_text: String,
+    pub(crate) status_bar_ts: Instant,
     pub(crate) last_key: LastPressedKey,
     pub(crate) mbox_pane: MailboxesList,
     pub(crate) emails_pane: EmailsList,
     pub(crate) content_pane: Content,
-    pub(crate) compose_window: ComposeView<'a>,
+    pub(crate) compose_window: Option<ComposeView<'a>>,
 }
 
 #[derive(Default, PartialEq)]
@@ -83,6 +84,7 @@ pub(crate) enum ScrollDirection {
 
 #[derive(Debug)]
 pub(crate) enum Message {
+    Noop,
     Error(Box<str>),
     ErrorAck,
     KeyPress(KeyEvent),
@@ -114,7 +116,7 @@ pub(crate) enum Message {
     ShowComposeWindow(Box<str>),
     CloseComposeWindow,
     EmailComposed,
-
+    EmailSent,
     Quit,
 }
 

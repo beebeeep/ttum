@@ -21,6 +21,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use crossterm::event::KeyModifiers;
+use lettre::Transport;
 use ratatui::{
     Frame,
     crossterm::event::{self, Event, KeyCode},
@@ -52,6 +53,7 @@ impl<'a> App<'a> {
                 running_state: RunningState::MainView,
                 active_pane: ActivePane::Mailboxes,
                 status_bar_text: String::new(),
+                status_bar_ts: Instant::now(),
                 mbox_pane: MailboxesList::new(
                     &(mailboxes
                         .iter()
@@ -65,7 +67,7 @@ impl<'a> App<'a> {
                     focused: false,
                 },
                 content_pane: Content::new(),
-                compose_window: ComposeView::new_mail(Box::from("")),
+                compose_window: None,
                 reindex_status: ReindexStatus::default(),
                 last_key: LastPressedKey::default(),
             },
@@ -91,6 +93,15 @@ impl<'a> App<'a> {
             .context("starting background mailbox updaters")?;
         self.start_inbox_watchers()
             .context("starting background inbox watchers")?;
+
+        // ticker for refreshing UI and various housekeeping
+        let events = self.events_tx.clone();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_millis(500));
+                let _ = events.send(Message::Noop);
+            }
+        });
 
         terminal.draw(|f| self.view(f))?;
         while self.model.running_state != RunningState::Done {
@@ -163,7 +174,7 @@ impl<'a> App<'a> {
 
     fn compose_view(&mut self, frame: &mut Frame, area: Rect) {
         self.main_view(frame, area);
-        frame.render_widget(&self.model.compose_window, area);
+        frame.render_widget(self.model.compose_window.as_ref().unwrap(), area);
     }
 
     fn error_view(&mut self, frame: &mut Frame, area: Rect) {
@@ -171,10 +182,11 @@ impl<'a> App<'a> {
             self.model.prev_running_state.as_ref().unwrap().clone(),
             frame,
         );
-        let window_area = centered_rect(area, 16, 10, 16, 10);
+        let hint = " Press Enter or Esc to dismiss ";
+        let window_area = centered_rect(area, 16, 10, 16, hint.len() as u16 + 2);
         let block = Block::bordered()
             .title(" Error ")
-            .title_bottom(" Press Enter or Esc to dismiss ")
+            .title_bottom(hint)
             .title_alignment(ratatui::layout::Alignment::Center)
             .border_type(ratatui::widgets::BorderType::Double)
             .title_style(Style::default().bold())
@@ -184,6 +196,7 @@ impl<'a> App<'a> {
             .centered()
             .wrap(Wrap { trim: false })
             .block(block);
+        frame.render_widget(Clear::default(), window_area);
         frame.render_widget(msg, window_area);
     }
 
@@ -249,13 +262,9 @@ impl<'a> App<'a> {
                         visible: false,
                     })
                 }
-                KeyCode::Char('c') | KeyCode::Char('n')
-                    if matches!(self.model.active_pane, ActivePane::Mailboxes) =>
-                {
-                    Some(Message::ShowComposeWindow(
-                        self.model.mbox_pane.current_mailbox().account,
-                    ))
-                }
+                KeyCode::Char('c') | KeyCode::Char('n') => Some(Message::ShowComposeWindow(
+                    self.model.mbox_pane.current_mailbox().account,
+                )),
                 KeyCode::Tab => Some(Message::FocusNext),
                 KeyCode::BackTab => Some(Message::FocusPrev),
                 _ => None,
@@ -287,7 +296,11 @@ impl<'a> App<'a> {
     }
 
     fn update(&mut self, msg: Message) -> Result<Option<Message>> {
+        if self.model.status_bar_ts.elapsed() > Duration::from_secs(5) {
+            self.model.status_bar_text.truncate(0);
+        }
         Ok(match msg {
+            Message::Noop => None,
             Message::Error(msg) => {
                 error!(
                     "error in running state {:?}, prev state {:?}: {msg}",
@@ -363,12 +376,13 @@ impl<'a> App<'a> {
                 .context("setting mailbox visibility")?,
             Message::StatusMessage(msg) => {
                 self.model.status_bar_text = msg.into_string();
+                self.model.status_bar_ts = Instant::now();
                 None
             }
             Message::ShowComposeWindow(account) => {
                 self.model.running_state = RunningState::ComposeMail;
-                self.model.compose_window =
-                    ComposeView::new_mail(self.model.accounts.get(&account).unwrap().email.clone());
+                let email = self.model.accounts.get(&account).unwrap().email.clone();
+                self.model.compose_window = Some(ComposeView::new_mail(account, email));
                 None
             }
             Message::CloseComposeWindow => {
@@ -376,6 +390,11 @@ impl<'a> App<'a> {
                 None
             }
             Message::EmailComposed => self.send_composed_email()?,
+            Message::EmailSent => {
+                self.model.running_state = RunningState::MainView;
+                self.model.compose_window = None;
+                None
+            }
         })
     }
 
@@ -396,18 +415,55 @@ impl<'a> App<'a> {
     }
 
     fn send_composed_email(&mut self) -> Result<Option<Message>> {
-        let email = self
+        let (account, email) = self
             .model
             .compose_window
+            .as_ref()
+            .context("no compose window?")?
             .get_composed_email()
             .context("composing email")?;
+        let account = self
+            .model
+            .accounts
+            .get(&account)
+            .context("composed message uses unknown account")?;
+        let creds = lettre::transport::smtp::authentication::Credentials::new(
+            account.smtp_user.clone().into_string(),
+            account.smtp_password.clone().into_string(),
+        );
+        let mailer = lettre::SmtpTransport::from_url(&account.smtp_url)
+            .context("creating SMTP transport")?
+            .credentials(creds)
+            .build();
+        let events = self.events_tx.clone();
+        thread::spawn(move || match mailer.send(&email).context("sending mail") {
+            Ok(resp) => {
+                if resp.is_positive() {
+                    let _ =
+                        events.send(Message::StatusMessage(Box::from("email sent successfully")));
+                } else {
+                    // TODO: move failed email to drafts
+                    let _ = events.send(Message::Error(
+                        format!("error sending mail: {resp:?}").into_boxed_str(),
+                    ));
+                }
+            }
+            Err(e) => {
+                // TODO: move failed email to drafts
+                let _ = events.send(Message::Error(
+                    format!("error sending mail: {e:#}").into_boxed_str(),
+                ));
+            }
+        });
 
-        Ok(None)
+        Ok(Some(Message::EmailSent))
     }
 
     fn process_input(&mut self, k: event::KeyEvent) -> Result<Option<Message>> {
         match self.model.running_state {
-            RunningState::ComposeMail => Ok(self.model.compose_window.key_input(k)),
+            RunningState::ComposeMail => {
+                Ok(self.model.compose_window.as_mut().unwrap().key_input(k))
+            }
             _ => Ok(None),
         }
     }
@@ -418,7 +474,6 @@ impl<'a> App<'a> {
         visible: bool,
     ) -> Result<Option<Message>> {
         let hidden = if visible { 0 } else { 1 };
-        self.model.status_bar_text = format!("hiding {mailbox}");
         self.db.execute(
             "UPDATE mailboxes SET hidden=?1 WHERE account = ?2 AND name = ?3",
             (hidden, &mailbox.account, &mailbox.mailbox),
@@ -500,9 +555,9 @@ impl<'a> App<'a> {
             }
             RunningState::ComposeMail => {
                 if forward {
-                    Ok(self.model.compose_window.focus_next())
+                    Ok(self.model.compose_window.as_mut().unwrap().focus_next())
                 } else {
-                    Ok(self.model.compose_window.focus_prev())
+                    Ok(self.model.compose_window.as_mut().unwrap().focus_prev())
                 }
             }
             _ => Ok(None),

@@ -21,7 +21,7 @@ pub(crate) struct ColorScheme {
 impl ColorScheme {
     fn load() -> Self {
         Self {
-            text_fg: Color::Green,
+            text_fg: Color::Reset,
             text_bg: Color::Reset,
             err_text_fg: Color::Rgb(0xd0, 0xd0, 0xd0),
             err_text_bg: Color::Red,
