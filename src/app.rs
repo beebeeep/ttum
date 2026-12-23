@@ -14,8 +14,8 @@ use crate::{
     mail::{Account, Email, Envelope, Mailbox, MailboxWithMetadata},
     mailboxes_widget::MailboxesList,
     model::{
-        ActivePane, EmailSelector, LastPressedKey, Message, Model, ReindexStatus, RunningState,
-        ScrollDirection,
+        ActivePane, ComposeMode, EmailSelector, LastPressedKey, Message, Model, ReindexStatus,
+        RunningState, ScrollDirection,
     },
     util::centered_rect,
 };
@@ -26,8 +26,8 @@ use ratatui::{
     Frame,
     crossterm::event::{self, Event, KeyCode},
     layout::{Constraint, Layout, Margin, Rect},
-    style::{Color, Style},
-    widgets::{Block, Clear, LineGauge, ListState, Paragraph, TableState, Widget, Wrap},
+    style::Style,
+    widgets::{Block, Clear, LineGauge, Paragraph, TableState, Wrap},
 };
 use tracing::{debug, error};
 
@@ -150,7 +150,7 @@ impl<'a> App<'a> {
             Layout::horizontal([Constraint::Percentage(30), Constraint::Fill(1)]).split(area);
         let right_rows = Layout::vertical([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(columns[1]);
-        frame.render_widget(Clear::default(), area);
+        frame.render_widget(Clear, area);
         frame.render_widget(&mut self.model.mbox_pane, columns[0]);
         frame.render_widget(&mut self.model.emails_pane, right_rows[0]);
         frame.render_widget(&mut self.model.content_pane, right_rows[1]);
@@ -161,9 +161,7 @@ impl<'a> App<'a> {
             match event::read() {
                 Ok(Event::Key(key)) => {
                     if key.kind == event::KeyEventKind::Press {
-                        if let Err(_) = key_events.send(Message::KeyPress(key)) {
-                            return;
-                        }
+                        let _ = key_events.send(Message::KeyPress(key));
                     }
                 }
                 Ok(_) => {}
@@ -196,7 +194,7 @@ impl<'a> App<'a> {
             .centered()
             .wrap(Wrap { trim: false })
             .block(block);
-        frame.render_widget(Clear::default(), window_area);
+        frame.render_widget(Clear, window_area);
         frame.render_widget(msg, window_area);
     }
 
@@ -236,7 +234,7 @@ impl<'a> App<'a> {
             .unfilled_style(style)
             .ratio(ratio);
 
-        frame.render_widget(Clear::default(), window_area);
+        frame.render_widget(Clear, window_area);
         frame.render_widget(block, window_area);
         frame.render_widget(label, layout[0]);
         frame.render_widget(bar, layout[1]);
@@ -253,18 +251,37 @@ impl<'a> App<'a> {
                 KeyCode::Right | KeyCode::Char('l') => {
                     Some(Message::Scroll(ScrollDirection::Right))
                 }
-                KeyCode::Char('r') | KeyCode::F(5) => Some(Message::ReindexMailbox(
-                    self.model.mbox_pane.current_mailbox(),
-                )),
+                KeyCode::Char('r') => {
+                    if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT {
+                        Some(Message::ReindexMailbox(
+                            self.model.mbox_pane.current_mailbox(),
+                        ))
+                    } else if matches!(
+                        self.model.active_pane,
+                        ActivePane::Emails | ActivePane::Content
+                    ) {
+                        Some(Message::StartComposingMail(ComposeMode::Reply(false)))
+                    } else {
+                        None
+                    }
+                }
+                KeyCode::Char('R')
+                    if matches!(
+                        self.model.active_pane,
+                        ActivePane::Emails | ActivePane::Content
+                    ) =>
+                {
+                    Some(Message::StartComposingMail(ComposeMode::Reply(true)))
+                }
                 KeyCode::Char('v') if matches!(self.model.active_pane, ActivePane::Mailboxes) => {
                     Some(Message::ToggleMailboxVisibility {
                         mailbox: self.model.mbox_pane.current_mailbox(),
                         visible: false,
                     })
                 }
-                KeyCode::Char('c') | KeyCode::Char('n') => Some(Message::ShowComposeWindow(
-                    self.model.mbox_pane.current_mailbox().account,
-                )),
+                KeyCode::Char('c') | KeyCode::Char('n') => {
+                    Some(Message::StartComposingMail(ComposeMode::New))
+                }
                 KeyCode::Tab => Some(Message::FocusNext),
                 KeyCode::BackTab => Some(Message::FocusPrev),
                 _ => None,
@@ -272,7 +289,7 @@ impl<'a> App<'a> {
             RunningState::Done => None,
             RunningState::ComposeMail => match key.code {
                 KeyCode::Esc if self.model.last_key.is_double(&KeyCode::Esc) => {
-                    Some(Message::CloseComposeWindow)
+                    Some(Message::CancelComposingMail)
                 }
                 KeyCode::Tab => Some(Message::FocusNext),
                 KeyCode::BackTab => Some(Message::FocusPrev),
@@ -379,13 +396,24 @@ impl<'a> App<'a> {
                 self.model.status_bar_ts = Instant::now();
                 None
             }
-            Message::ShowComposeWindow(account) => {
+            Message::StartComposingMail(mode) => {
                 self.model.running_state = RunningState::ComposeMail;
+                let account = self.model.mbox_pane.current_mailbox().account;
                 let email = self.model.accounts.get(&account).unwrap().email.clone();
-                self.model.compose_window = Some(ComposeView::new_mail(account, email));
+                let w = match mode {
+                    ComposeMode::New => ComposeView::new_mail(account, email),
+                    ComposeMode::Reply(all) => {
+                        if let Some(msg) = self.model.content_pane.email.as_ref() {
+                            ComposeView::new_reply(account, email, msg, all)
+                        } else {
+                            ComposeView::new_mail(account, email)
+                        }
+                    }
+                };
+                self.model.compose_window = Some(w);
                 None
             }
-            Message::CloseComposeWindow => {
+            Message::CancelComposingMail => {
                 self.model.running_state = RunningState::MainView;
                 None
             }

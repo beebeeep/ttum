@@ -1,19 +1,16 @@
 use std::{
     collections::HashMap,
-    fmt::Display,
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
-use rusqlite::Connection;
 use time::OffsetDateTime;
 
 use crate::{
     compose_widget::ComposeView,
     content_widget::Content,
     emails_widget::EmailsList,
-    mail::{Account, Email, Mailbox, MailboxWithMetadata},
+    mail::{self, Account, Email, Mailbox, MailboxWithMetadata},
     mailboxes_widget::MailboxesList,
 };
 
@@ -83,6 +80,12 @@ pub(crate) enum ScrollDirection {
 }
 
 #[derive(Debug)]
+pub(crate) enum ComposeMode {
+    New,
+    Reply(bool),
+}
+
+#[derive(Debug)]
 pub(crate) enum Message {
     Noop,
     Error(Box<str>),
@@ -113,8 +116,8 @@ pub(crate) enum Message {
         mailbox: Mailbox,
         visible: bool,
     },
-    ShowComposeWindow(Box<str>),
-    CloseComposeWindow,
+    StartComposingMail(ComposeMode),
+    CancelComposingMail,
     EmailComposed,
     EmailSent,
     Quit,

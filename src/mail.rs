@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fmt::Display;
-use std::net::TcpStream;
 use std::time::Instant;
 
 use crate::imap::get_account_mailboxes;
 use crate::model::EmailSelector;
-use crate::model::Message;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -16,8 +14,6 @@ use io_imap::client::ImapClientStdConnectOptions;
 use io_imap::rfc3501::login::ImapLoginOptions;
 use io_imap::types::core::VecN;
 use io_imap::types::extensions::enable::CapabilityEnable;
-use native_tls::TlsConnector;
-use native_tls::TlsStream;
 use rusqlite::Connection;
 use rusqlite::types::ToSqlOutput;
 use time::OffsetDateTime;
@@ -632,7 +628,7 @@ impl Email {
                 &self.body,
             ),
         )?;
-        for addr in &self.envelope.from {
+        if let Some(addr) = &self.envelope.from {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::From, &addr.name, &addr.email )).context("inserting email address")?;
         }
@@ -640,7 +636,7 @@ impl Email {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::To, &addr.name, &addr.email )).context("inserting email address")?;
         }
-        for addr in &self.envelope.sender {
+        if let Some(addr) = &self.envelope.sender {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::Sender, &addr.name, &addr.email )).context("inserting email address")?;
         }

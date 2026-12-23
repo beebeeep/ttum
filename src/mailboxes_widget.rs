@@ -1,6 +1,6 @@
 use std::{
-    cmp::Ordering::{self, Equal},
-    collections::{HashMap, HashSet},
+    cmp::Ordering::{self},
+    collections::HashMap,
 };
 
 use ratatui::{

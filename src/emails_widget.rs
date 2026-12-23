@@ -1,13 +1,11 @@
 use std::{collections::VecDeque, time::Duration};
 
-use crossterm::event::KeyCode;
 use ratatui::{
     layout::Constraint,
     style::Style,
-    text::Text,
-    widgets::{Block, List, ListState, Row, StatefulWidget, Table, TableState, Widget},
+    widgets::{Block, Row, StatefulWidget, Table, TableState, Widget},
 };
-use time::{OffsetDateTime, format_description::well_known};
+use time::OffsetDateTime;
 
 use crate::{
     color_scheme::COLOR_SCHEME,

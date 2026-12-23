@@ -1,6 +1,5 @@
 use ratatui::{
     style::Style,
-    text::Text,
     widgets::{Block, Paragraph, Widget, Wrap},
 };
 

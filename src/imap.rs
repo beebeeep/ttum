@@ -4,12 +4,8 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use io_imap::{
-    client::{
-        ImapClient, ImapClientStd, ImapClientStdConnectOptions, ImapMailboxWatchStreamOptions,
-    },
-    rfc3501::{
-        fetch::ImapMessageFetchOptions, login::ImapLoginOptions, select::ImapMailboxSelectOptions,
-    },
+    client::{ImapClient, ImapClientStd, ImapMailboxWatchStreamOptions},
+    rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
     types::{
         command::SelectParameter,
         core::VecN,
@@ -20,7 +16,7 @@ use io_imap::{
     },
 };
 use mail_parser::MimeHeaders;
-use std::{collections::BTreeMap, num::NonZero, sync::mpsc, thread, time::Duration};
+use std::{num::NonZero, sync::mpsc, thread, time::Duration};
 use time::{Date, OffsetDateTime, Time, UtcOffset};
 use tracing::{debug, error};
 
@@ -179,7 +175,7 @@ pub fn watch_mailbox(
                     fetch_emails(&mut client, &[uid.get()]).context("fetching new email")?;
                 notifications.send(Message::NewEmails {
                     mailbox: mailbox.clone(),
-                    emails: emails,
+                    emails,
                 })?;
             }
             io_imap::watch::ImapMailboxWatchEvent::EnvelopeRemoved { uid } => {
@@ -364,7 +360,7 @@ pub fn reindex_mailbox(
             Message::ReindexStatus(crate::model::ReindexStatus {
                 mailbox: mailbox.clone(),
                 current: count,
-                total: total,
+                total,
                 done: false,
             }),
             Message::NewEmails {

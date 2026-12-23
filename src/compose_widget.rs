@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
@@ -12,8 +12,8 @@ use tracing::debug;
 
 use crate::{
     color_scheme::COLOR_SCHEME,
-    mail::{self, Email},
-    model::{Message, ScrollDirection},
+    mail::{self},
+    model::Message,
     util::centered_rect,
 };
 const FLD_ADDR_TO: usize = 0;
@@ -81,7 +81,12 @@ impl<'a> ComposeView<'a> {
         s
     }
 
-    pub(crate) fn reply_to(account: Box<str>, email: Box<str>, msg: &mail::Email) -> Self {
+    pub(crate) fn new_reply(
+        account: Box<str>,
+        email: Box<str>,
+        msg: &mail::Email,
+        reply_all: bool,
+    ) -> Self {
         let mut s = Self::new_mail(account, email);
         s.text_areas[FLD_SUBJECT].insert_str(format!("Re: {}", msg.envelope.subject));
         s.reply_to = if let Some(id) = &msg.envelope.message_id {
@@ -89,7 +94,21 @@ impl<'a> ComposeView<'a> {
         } else {
             None
         };
-        // TODO: citations?
+        if let Some(addr) = &msg.envelope.from {
+            s.text_areas[FLD_ADDR_TO].insert_str(addr.to_string());
+        }
+        if reply_all {
+            s.text_areas[FLD_ADDR_CC].insert_str(
+                msg.envelope
+                    .cc
+                    .iter()
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        // TODO: quoting, attribution lines
+        s.active_text_area = FLD_MESSAGE;
         s.on_focus_change();
         s
     }
@@ -123,7 +142,12 @@ impl<'a> ComposeView<'a> {
                     .first()
                     .unwrap_or(&String::from("")),
             )
+            .user_agent(format!("{}-{}", crate::APP, crate::VERSION))
             .header(lettre::message::header::ContentType::TEXT_PLAIN);
+
+        if let Some(id) = &self.reply_to {
+            builder = builder.in_reply_to(id.to_string());
+        }
 
         let addrs_to = self.text_areas[FLD_ADDR_TO]
             .lines()
