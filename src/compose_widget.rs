@@ -8,45 +8,21 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Widget},
 };
 use ratatui_textarea::TextArea;
+use time::{OffsetDateTime, UtcOffset};
 use tracing::debug;
 
 use crate::{
     color_scheme::COLOR_SCHEME,
-    mail::{self},
+    mail::{self, Address},
     model::Message,
     util::centered_rect,
+    widgets::LabeledEdit,
 };
 const FLD_ADDR_TO: usize = 0;
 const FLD_ADDR_CC: usize = 1;
 const FLD_ADDR_BCC: usize = 2;
 const FLD_SUBJECT: usize = 3;
 const FLD_MESSAGE: usize = 4;
-
-struct LabeledEdit<'a, 'b> {
-    label: &'static str,
-    edit: &'b TextArea<'a>,
-}
-
-impl<'a> LabeledEdit<'a, '_> {
-    fn new(label: &'static str, edit: &'a TextArea) -> Self {
-        Self { label, edit }
-    }
-}
-
-impl Widget for &LabeledEdit<'_, '_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let layout = Layout::horizontal(vec![
-            Constraint::Length(self.label.len() as u16),
-            Constraint::Fill(1),
-        ])
-        .spacing(2)
-        .split(area);
-        Line::from(self.label.to_string())
-            .style(Style::default().bold())
-            .render(layout[0], buf);
-        self.edit.render(layout[1], buf);
-    }
-}
 
 pub(crate) struct ComposeView<'a> {
     account: Box<str>,
@@ -106,6 +82,27 @@ impl<'a> ComposeView<'a> {
                     .collect::<Vec<_>>()
                     .join(", "),
             );
+        }
+        let ts = msg.envelope.get_ts();
+        let local_offset = UtcOffset::local_offset_at(*ts).unwrap_or(UtcOffset::UTC);
+        if let Some(body) = &msg.body {
+            let attribution = format!(
+                "On {}, {} wrote:\n",
+                ts.to_offset(local_offset),
+                msg.envelope
+                    .from
+                    .as_ref()
+                    .map_or(String::from("undisclosed sender"), |v| v.to_string())
+            );
+            s.text_areas[FLD_MESSAGE].insert_str("\n\n");
+            s.text_areas[FLD_MESSAGE].insert_str(attribution);
+            for line in body.lines() {
+                s.text_areas[FLD_MESSAGE].insert_str("> ");
+                s.text_areas[FLD_MESSAGE].insert_str(line);
+                s.text_areas[FLD_MESSAGE].insert_str("\n");
+            }
+            s.text_areas[FLD_MESSAGE].move_cursor(ratatui_textarea::CursorMove::Top);
+            s.text_areas[FLD_MESSAGE].move_cursor(ratatui_textarea::CursorMove::Head);
         }
         // TODO: quoting, attribution lines
         s.active_text_area = FLD_MESSAGE;

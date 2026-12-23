@@ -45,7 +45,7 @@ impl<'a> App<'a> {
             MailboxWithMetadata::load_all(update, &mut db).context("loading mailboxes")?;
 
         let (events_tx, events_rx) = mpsc::channel();
-        let mut r = Self {
+        let r = Self {
             model: Model {
                 error_message: None,
                 prev_running_state: None,
@@ -76,10 +76,6 @@ impl<'a> App<'a> {
             events_tx,
         };
 
-        // r.model.emails_pane.table_state.select_next();
-        r.model.mbox_pane.scroll(ScrollDirection::Down);
-        r.load_mailbox(&r.model.mbox_pane.current_mailbox())?;
-
         Ok(r)
     }
 
@@ -97,6 +93,8 @@ impl<'a> App<'a> {
         // ticker for refreshing UI and various housekeeping
         let events = self.events_tx.clone();
         thread::spawn(move || {
+            let _ = events.send(Message::Scroll(ScrollDirection::Down)); // this will select first mailbox of first account, thus initializing the view
+            let _ = events.send(Message::FocusNext); // focus on list of messages
             loop {
                 thread::sleep(Duration::from_millis(500));
                 let _ = events.send(Message::Noop);
@@ -252,7 +250,7 @@ impl<'a> App<'a> {
                     Some(Message::Scroll(ScrollDirection::Right))
                 }
                 KeyCode::Char('r') => {
-                    if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT {
+                    if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT {
                         Some(Message::ReindexMailbox(
                             self.model.mbox_pane.current_mailbox(),
                         ))
@@ -265,13 +263,15 @@ impl<'a> App<'a> {
                         None
                     }
                 }
-                KeyCode::Char('R')
+                KeyCode::Char('R') => {
                     if matches!(
                         self.model.active_pane,
                         ActivePane::Emails | ActivePane::Content
-                    ) =>
-                {
-                    Some(Message::StartComposingMail(ComposeMode::Reply(true)))
+                    ) {
+                        Some(Message::StartComposingMail(ComposeMode::Reply(true)))
+                    } else {
+                        None
+                    }
                 }
                 KeyCode::Char('v') if matches!(self.model.active_pane, ActivePane::Mailboxes) => {
                     Some(Message::ToggleMailboxVisibility {

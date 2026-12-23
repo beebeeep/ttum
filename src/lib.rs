@@ -8,6 +8,7 @@ pub(crate) mod mail;
 pub(crate) mod mailboxes_widget;
 pub(crate) mod model;
 pub(crate) mod util;
+pub(crate) mod widgets;
 
 pub(crate) const APP: &'static str = env!("CARGO_PKG_NAME");
 pub(crate) const VERSION: &'static str = env!("CARGO_PKG_VERSION");
