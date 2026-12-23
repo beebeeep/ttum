@@ -98,10 +98,7 @@ impl From<&mail_parser::Addr<'_>> for Address {
             Some(v) => Box::from(v.as_ref()),
             None => Box::from(""),
         };
-        let name = match &a.name {
-            Some(v) => Some(Box::from(v.as_ref())),
-            None => None,
-        };
+        let name = a.name.as_ref().map(|v| Box::from(v.as_ref()));
         Self { email, name }
     }
 }
@@ -112,14 +109,13 @@ impl Address {
             mail_parser::Address::List(addrs) => addrs.iter().map(Address::from).collect(),
             mail_parser::Address::Group(groups) => groups
                 .iter()
-                .map(|group| {
+                .flat_map(|group| {
                     group
                         .addresses
                         .iter()
                         .map(Address::from)
                         .collect::<Vec<Address>>()
                 })
-                .flatten()
                 .collect(),
         }
     }
@@ -168,9 +164,9 @@ impl Envelope {
             Err(e) => return Err(anyhow!("querying database: {e:#}")),
         };
 
-        let mut stmt = db.prepare(&format!(
-            "SELECT type, name, email FROM email_addresses WHERE uid = ?1 AND email IS NOT NULL"
-        ))?;
+        let mut stmt = db.prepare(
+            "SELECT type, name, email FROM email_addresses WHERE uid = ?1 AND email IS NOT NULL",
+        )?;
         let mut rows = stmt.query((uid,))?;
         while let Some(r) = rows.next()? {
             let (addr_type, name, email): (AddrType, Option<Box<str>>, Box<str>) =
@@ -498,7 +494,7 @@ impl Account {
                 highest_mod_seq: row.get::<_, i64>(3)? as u64,
             });
         }
-        return Ok(mailboxes);
+        Ok(mailboxes)
     }
 
     pub(crate) fn get_client(&self) -> Result<ImapClientStd> {

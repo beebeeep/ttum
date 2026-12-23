@@ -1,19 +1,18 @@
 use anyhow::{Context, Result, anyhow};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
-    buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout},
     style::{Modifier, Style},
     text::Line,
     widgets::{Block, BorderType, Clear, Widget},
 };
 use ratatui_textarea::TextArea;
-use time::{OffsetDateTime, UtcOffset};
+use time::UtcOffset;
 use tracing::debug;
 
 use crate::{
     color_scheme::COLOR_SCHEME,
-    mail::{self, Address},
+    mail::{self},
     model::Message,
     util::centered_rect,
     widgets::LabeledEdit,
@@ -65,11 +64,7 @@ impl<'a> ComposeView<'a> {
     ) -> Self {
         let mut s = Self::new_mail(account, email);
         s.text_areas[FLD_SUBJECT].insert_str(format!("Re: {}", msg.envelope.subject));
-        s.reply_to = if let Some(id) = &msg.envelope.message_id {
-            Some(id.clone())
-        } else {
-            None
-        };
+        s.reply_to = msg.envelope.message_id.clone();
         if let Some(addr) = &msg.envelope.from {
             s.text_areas[FLD_ADDR_TO].insert_str(addr.to_string());
         }
@@ -94,15 +89,16 @@ impl<'a> ComposeView<'a> {
                     .as_ref()
                     .map_or(String::from("undisclosed sender"), |v| v.to_string())
             );
-            s.text_areas[FLD_MESSAGE].insert_str("\n\n");
-            s.text_areas[FLD_MESSAGE].insert_str(attribution);
+            let content = s.text_areas.get_mut(FLD_MESSAGE).unwrap();
+            content.insert_str("\n\n");
+            content.insert_str(attribution);
             for line in body.lines() {
-                s.text_areas[FLD_MESSAGE].insert_str("> ");
-                s.text_areas[FLD_MESSAGE].insert_str(line);
-                s.text_areas[FLD_MESSAGE].insert_str("\n");
+                content.insert_str("> ");
+                content.insert_str(line);
+                content.insert_str("\n");
             }
-            s.text_areas[FLD_MESSAGE].move_cursor(ratatui_textarea::CursorMove::Top);
-            s.text_areas[FLD_MESSAGE].move_cursor(ratatui_textarea::CursorMove::Head);
+            content.move_cursor(ratatui_textarea::CursorMove::Top);
+            content.move_cursor(ratatui_textarea::CursorMove::Head);
         }
         // TODO: quoting, attribution lines
         s.active_text_area = FLD_MESSAGE;

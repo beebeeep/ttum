@@ -40,7 +40,7 @@ impl EmailsList {
                 self.table_state.select(Some(self.selected_email));
                 if self.selected_email == 0 {
                     Some(Message::LoadMoreMails(EmailSelector::After {
-                        ts: self.emails[self.selected_email].get_ts().clone(),
+                        ts: *self.emails[self.selected_email].get_ts(),
                         uid: self.emails[self.selected_email].uid,
                         inclusive: false,
                     }))
@@ -55,7 +55,7 @@ impl EmailsList {
                     self.selected_email = self.emails.len() - 1;
                     self.table_state.select(Some(self.selected_email));
                     Some(Message::LoadMoreMails(EmailSelector::Before {
-                        ts: self.emails[self.selected_email].get_ts().clone(),
+                        ts: *self.emails[self.selected_email].get_ts(),
                         uid: self.emails[self.selected_email].uid,
                         inclusive: false,
                     }))
@@ -112,10 +112,9 @@ impl EmailsList {
     pub(crate) fn prepend_emails(&mut self, emails: Vec<Envelope>) {
         let added = emails.len();
         *self.table_state.offset_mut() += added;
-        self.table_state
-            .selected_mut()
-            .as_mut()
-            .map(|v| *v += added);
+        if let Some(v) = self.table_state.selected_mut().as_mut() {
+            *v += added;
+        }
         self.selected_email += added;
         for email in emails.into_iter().rev() {
             self.emails.push_front(email);

@@ -10,7 +10,7 @@ use crate::{
     compose_widget::ComposeView,
     content_widget::Content,
     emails_widget::EmailsList,
-    mail::{self, Account, Email, Mailbox, MailboxWithMetadata},
+    mail::{Account, Email, Mailbox, MailboxWithMetadata},
     mailboxes_widget::MailboxesList,
 };
 
@@ -98,7 +98,7 @@ pub(crate) enum Message {
     MailboxRefresh(Mailbox),
     MailboxMetadata(MailboxWithMetadata),
     ReindexStatus(ReindexStatus),
-    StatusMessage(Box<str>),
+    Status(Box<str>),
     NewEmails {
         mailbox: Mailbox,
         emails: Vec<Email>,

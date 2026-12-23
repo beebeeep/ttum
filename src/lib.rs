@@ -10,5 +10,5 @@ pub(crate) mod model;
 pub(crate) mod util;
 pub(crate) mod widgets;
 
-pub(crate) const APP: &'static str = env!("CARGO_PKG_NAME");
-pub(crate) const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+pub(crate) const APP: &str = env!("CARGO_PKG_NAME");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");

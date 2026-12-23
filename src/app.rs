@@ -314,7 +314,7 @@ impl<'a> App<'a> {
 
     fn update(&mut self, msg: Message) -> Result<Option<Message>> {
         if self.model.status_bar_ts.elapsed() > Duration::from_secs(5) {
-            self.model.status_bar_text.truncate(0);
+            self.model.status_bar_text.clear();
         }
         Ok(match msg {
             Message::Noop => None,
@@ -328,7 +328,7 @@ impl<'a> App<'a> {
                 }
                 self.model.running_state = RunningState::Error;
                 if let Some(s) = &mut self.model.error_message {
-                    s.push_str("\n");
+                    s.push('\n');
                     s.push_str(&msg);
                 } else {
                     self.model.error_message = Some(String::from(msg));
@@ -391,7 +391,7 @@ impl<'a> App<'a> {
             Message::ToggleMailboxVisibility { mailbox, visible } => self
                 .set_mailbox_visibility(&mailbox, visible)
                 .context("setting mailbox visibility")?,
-            Message::StatusMessage(msg) => {
+            Message::Status(msg) => {
                 self.model.status_bar_text = msg.into_string();
                 self.model.status_bar_ts = Instant::now();
                 None
@@ -467,8 +467,7 @@ impl<'a> App<'a> {
         thread::spawn(move || match mailer.send(&email).context("sending mail") {
             Ok(resp) => {
                 if resp.is_positive() {
-                    let _ =
-                        events.send(Message::StatusMessage(Box::from("email sent successfully")));
+                    let _ = events.send(Message::Status(Box::from("email sent successfully")));
                 } else {
                     // TODO: move failed email to drafts
                     let _ = events.send(Message::Error(
@@ -703,7 +702,7 @@ impl<'a> App<'a> {
     }
 
     fn start_mailbox_updaters(&mut self) -> Result<()> {
-        for (_, account) in self.model.accounts.iter() {
+        for account in self.model.accounts.values() {
             let notifications = self.events_tx.clone();
             let acc_mailboxes = account
                 .get_mailboxes(&self.db)
