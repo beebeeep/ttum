@@ -120,6 +120,11 @@ fn update_mailbox(
     }
     for chunk in uids.chunks(10) {
         let emails = fetch_emails(client, chunk).context("fetching new emails")?;
+        debug!(
+            "mailbox {:?} updater fetched emails: {:?}",
+            mailbox,
+            emails.iter().map(|v| v.envelope.uid).collect::<Vec<_>>()
+        );
         let _ = notifications.send(Message::NewEmails {
             mailbox: mailbox.inner.clone(),
             emails,
@@ -173,6 +178,11 @@ pub fn watch_mailbox(
                 client.noop().context("NOOP command")?; // this triggers refresh of the connection
                 let emails =
                     fetch_emails(&mut client, &[uid.get()]).context("fetching new email")?;
+                debug!(
+                    "mailbox {:?} watcher fetched emails: {:?}",
+                    mailbox,
+                    emails.iter().map(|v| v.envelope.uid).collect::<Vec<_>>()
+                );
                 notifications.send(Message::NewEmails {
                     mailbox: mailbox.clone(),
                     emails,

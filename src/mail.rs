@@ -603,7 +603,7 @@ impl Email {
     pub(crate) fn save_to_db(&self, mailbox: &Mailbox, db: &mut Connection) -> Result<()> {
         debug!("saving email {self} to {mailbox}");
         let tx = db.transaction().context("starting transaction")?;
-        tx.execute(
+        match tx.execute(
             "INSERT INTO emails (
                 account, mailbox, uid, message_id, timestamp, internal_timestamp,
                 subject, in_reply_to, seen, body
@@ -623,7 +623,24 @@ impl Email {
                 self.envelope.seen,
                 &self.body,
             ),
-        )?;
+        ) {
+            Err(rusqlite::Error::SqliteFailure(sql_err, extra)) => match sql_err.code {
+                rusqlite::ErrorCode::ConstraintViolation => {
+                    // we may have duplicates when mailbox watcher and updater race to save the email,
+                    debug!(
+                        "duplicate email {} in {:?}, ignoring",
+                        self.envelope.uid, mailbox
+                    );
+                    tx.rollback()?;
+                    return Ok(());
+                }
+                _ => return Err(rusqlite::Error::SqliteFailure(sql_err, extra))?,
+            },
+            Ok(_) => {}
+            Err(e) => {
+                return Err(e)?;
+            }
+        }
         if let Some(addr) = &self.envelope.from {
             tx.execute("INSERT INTO email_addresses (account, mailbox, uid, type, name, email) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     (&mailbox.account, &mailbox.mailbox, self.envelope.uid, AddrType::From, &addr.name, &addr.email )).context("inserting email address")?;
