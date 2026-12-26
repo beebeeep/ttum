@@ -284,6 +284,9 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Tab => Some(Message::FocusNext),
                 KeyCode::BackTab => Some(Message::FocusPrev),
+                KeyCode::Char('a') if matches!(self.model.active_pane, ActivePane::Emails) => {
+                    Some(Message::ArchiveSelectedEmails)
+                }
                 _ => None,
             },
             RunningState::Done => None,
@@ -423,6 +426,7 @@ impl<'a> App<'a> {
                 self.model.compose_window = None;
                 None
             }
+            Message::ArchiveSelectedEmails => self.archive_emails()?,
         })
     }
 
@@ -440,6 +444,27 @@ impl<'a> App<'a> {
         } else {
             Ok(results.pop())
         }
+    }
+
+    fn archive_emails(&self) -> Result<Option<Message>> {
+        let Some(email) = self.model.emails_pane.current_email() else {
+            return Ok(None);
+        };
+        let mailbox = self.model.mbox_pane.current_mailbox();
+        let mut client = self
+            .model
+            .accounts
+            .get(&mailbox.account)
+            .context("unknown mailbox")?
+            .get_client()
+            .context("getting client")?;
+        imap::move_messages(
+            &mut client,
+            vec![email.uid],
+            mailbox.mailbox.to_string(),
+            String::from("Archive"),
+        )?;
+        Ok(None)
     }
 
     fn send_composed_email(&mut self) -> Result<Option<Message>> {

@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use io_imap::{
     client::{ImapClient, ImapClientStd, ImapMailboxWatchStreamOptions},
     rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
+    rfc6851::r#move::ImapMessageMoveOptions,
     types::{
         command::SelectParameter,
         core::VecN,
@@ -13,6 +14,7 @@ use io_imap::{
         fetch::{MessageDataItem, MessageDataItemName},
         flag::FlagFetch,
         mailbox::Mailbox as ImapMailbox,
+        sequence::SequenceSet,
     },
 };
 use mail_parser::MimeHeaders;
@@ -412,4 +414,23 @@ pub(crate) fn get_account_mailboxes(account: &Account) -> Result<Vec<MailboxWith
         });
     }
     Ok(result)
+}
+
+pub(crate) fn move_messages(
+    client: &mut ImapClientStd,
+    uids: Vec<u32>,
+    src: String,
+    dst: String,
+) -> Result<()> {
+    let src = ImapMailbox::try_from(src).context("getting source mailbox")?;
+    let dst = ImapMailbox::try_from(dst).context("getting destination mailbox")?;
+    let seq_set = SequenceSet::try_from(uids.as_slice())?;
+    client
+        .select(src, ImapMailboxSelectOptions::default())
+        .context("selecting source mailbox")?;
+    let move_result = client
+        .r#move(seq_set, dst, ImapMessageMoveOptions { uid: true })
+        .context("moving message")?;
+    debug!("move result: {move_result:?}");
+    Ok(())
 }

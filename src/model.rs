@@ -120,6 +120,7 @@ pub(crate) enum Message {
     CancelComposingMail,
     EmailComposed,
     EmailSent,
+    ArchiveSelectedEmails,
     Quit,
 }
 
